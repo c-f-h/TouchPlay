@@ -13,31 +13,20 @@ struct HttpHandle {
 struct WinHttpTransport::Impl {
     HttpHandle session{WinHttpOpen(L"TouchPlay/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     HttpHandle connection;
-    std::string cookie;
     Impl(const std::string& device, unsigned short port) : connection(WinHttpConnect(session.value, wide(device).c_str(), port, 0)) {
         if (!WinHttpSetTimeouts(session.value, 2000, 2000, 2000, 2000)) throw std::runtime_error("Cannot set control timeouts");
     }
-    ~Impl() { if (!cookie.empty()) SecureZeroMemory(cookie.data(), cookie.size()); }
-    Response request(const std::string& method, const std::string& path, const Json& payload, bool pairing = false) {
+    Response request(const std::string& method, const std::string& path, const Json& payload) {
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
         HttpHandle request(WinHttpOpenRequest(connection.value, wide(method).c_str(), wide(path).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
         DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof disable)) throw std::runtime_error("Cannot disable HTTP redirects/cookies");
         std::string body = payload.is_null() ? "" : payload.dump();
         std::wstring headers = L"Content-Type: application/json\r\nAccept: application/json\r\n";
-        if (!cookie.empty()) headers += L"Cookie: " + wide(cookie) + L"\r\n";
         if (!WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()), body.empty() ? nullptr : body.data(), static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0) || !WinHttpReceiveResponse(request.value, nullptr))
             throw std::runtime_error("Touch control connection failed");
         DWORD status = 0, size = sizeof status;
         if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) throw std::runtime_error("Missing HTTP status");
-        if (pairing && status == 200) {
-            wchar_t header[512]{}; size = sizeof header;
-            if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, header, &size, WINHTTP_NO_HEADER_INDEX)) throw std::runtime_error("Pairing response has no session cookie");
-            auto value = utf8(header); value = value.substr(0, value.find(';'));
-            if (value.size() != 75 || value.rfind("sb_session=", 0) != 0 || value.substr(11).find_first_not_of("0123456789abcdef") != std::string::npos)
-                throw std::runtime_error("Invalid pairing cookie");
-            cookie = std::move(value);
-        }
         std::string received;
         char buffer[4096]; DWORD got = 0;
         do {
@@ -54,11 +43,6 @@ struct WinHttpTransport::Impl {
 WinHttpTransport::WinHttpTransport(const std::string& d, unsigned short p) : impl_(std::make_unique<Impl>(d, p)) {}
 WinHttpTransport::~WinHttpTransport() = default;
 Response WinHttpTransport::request(const std::string& m, const std::string& p, const Json& b) { return impl_->request(m, p, b); }
-void WinHttpTransport::pair(const std::string& pin) {
-    if (pin.size() != 6 || pin.find_first_not_of("0123456789") != std::string::npos) throw std::runtime_error("Physical PIN must have six digits");
-    auto result = impl_->request("POST", "/api/auth/pair", {{"pin", pin}}, true);
-    if (result.status != 200) throw std::runtime_error("Physical PIN pairing failed (HTTP " + std::to_string(result.status) + ")");
-}
 static Json require(Response r, int code) {
     if (r.status != code) throw std::runtime_error("Touch API HTTP " + std::to_string(r.status) + ": " + r.body.value("error", std::string("request rejected")));
     return r.body;

@@ -28,9 +28,6 @@ int wmain(int argc, wchar_t** argv) {
         struct Com { ~Com() { CoUninitialize(); } } com;
         auto media = tp::open_media(path);
         tp::WinHttpTransport control(device, port);
-        std::cerr << "On the Touch, open Standalone Base > Web Access and display a physical pairing PIN.\nPIN: ";
-        std::string pin; std::getline(std::cin, pin);
-        control.pair(pin); SecureZeroMemory(pin.data(), pin.size()); pin.clear();
         tp::FileServer server(media, tp::local_address(device), device);
         tp::Json track = {{"title", media.title}, {"artist", media.artist}, {"album", media.album}, {"artwork_url", server.cover_url()}};
         if (media.duration_ms) track["duration_ms"] = media.duration_ms;

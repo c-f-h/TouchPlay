@@ -189,14 +189,11 @@ int wmain() {
         HANDLE writable = CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         expect(writable != INVALID_HANDLE_VALUE,"selected file handle leaked after shutdown"); CloseHandle(writable);
     });
-    test("WinHTTP physical PIN cookie and fake Touch wire lifecycle", [] {
+    test("WinHTTP PIN-free private-LAN fake Touch wire lifecycle", [] {
         httplib::Server fake; std::atomic<int> polls = 0;
-        fake.Post("/api/auth/pair", [](const httplib::Request& req, httplib::Response& res) {
-            expect(Json::parse(req.body).at("pin") == "123456", "PIN wire mismatch");
-            res.set_header("Set-Cookie", "sb_session=" + std::string(64,'a') + "; Path=/; HttpOnly"); res.set_content("{\"authenticated\":true}", "application/json");
-        });
+        fake.Post("/api/auth/pair", [](const httplib::Request&, httplib::Response&) { throw std::runtime_error("Playback must not pair"); });
         fake.Get("/api/local-playback/capabilities", [](const httplib::Request& req, httplib::Response& res) {
-            expect(req.get_header_value("Cookie") == "sb_session=" + std::string(64,'a'), "cookie not sent");
+            expect(!req.has_header("Cookie") && !req.has_header("Authorization"), "playback unexpectedly sent credentials");
             res.set_content("{\"api_version\":1,\"boot_id\":\"aabb\",\"ready\":true}", "application/json");
         });
         fake.Post("/api/local-playback/sessions", [](const httplib::Request&, httplib::Response& res) { res.status=202; res.set_content(identity().dump(),"application/json"); });
@@ -206,7 +203,7 @@ int wmain() {
         fake.Get("/must-not-follow", [](const httplib::Request&, httplib::Response& res) { res.status=500; });
         fake.Get("/large", [](const httplib::Request&, httplib::Response& res) { res.set_content(std::string(9000,'x'),"application/json"); });
         auto port = fake.bind_to_any_port("127.0.0.1"); std::thread thread([&] { fake.listen_after_bind(); });
-        try { WinHttpTransport http("127.0.0.1", static_cast<unsigned short>(port)); http.pair("123456"); expect(run_session(http, Json::object(), quick()) == 0 && polls == 3, "wire lifecycle failed"); expect(http.request("GET","/redirect").status == 302,"redirect followed"); fails([&] { http.request("GET","/large"); },"oversized API response accepted"); }
+        try { WinHttpTransport http("127.0.0.1", static_cast<unsigned short>(port)); expect(run_session(http, Json::object(), quick()) == 0 && polls == 3, "wire lifecycle failed"); expect(http.request("GET","/redirect").status == 302,"redirect followed"); fails([&] { http.request("GET","/large"); },"oversized API response accepted"); }
         catch (...) { fake.stop(); thread.join(); throw; }
         fake.stop(); thread.join();
     });

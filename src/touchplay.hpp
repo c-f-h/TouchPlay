@@ -61,7 +61,6 @@ class WinHttpTransport : public Transport {
 public:
     WinHttpTransport(const std::string& device, unsigned short port);
     ~WinHttpTransport();
-    void pair(const std::string& pin);
     Response request(const std::string&, const std::string&, const Json& = nullptr) override;
 };
 struct SessionOptions {

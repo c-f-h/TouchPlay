@@ -1,9 +1,9 @@
 # TouchPlay — milestone 3 native CLI
 
 Windows x64 C++20 application serving one MP3/FLAC to a standalone Squeezebox
-Touch. This is the host implementation for milestone 3. Base/Radio milestone 4
-deployment and audible codec qualification are still required. The currently
-installed Touch software does not expose the new playback API.
+Touch. The coordinated Base/Radio candidate is deployed, and this CLI now uses
+PIN-free access on the trusted private network. Hardware playback acceptance
+remains in progress.
 
 ## Build and test
 
@@ -37,10 +37,11 @@ After deploying the coordinated Base/Radio milestone 4 candidate:
 ```
 
 The default Base control port is 80; override with `--port <number>` if
-necessary. Display a physical, short-lived pairing PIN using the Touch's Web
-Access screen, then enter it at the console. Each invocation redeems a fresh
-PIN using `/api/auth/pair`. Its temporary browser cookie stays in process memory.
-No SSH credentials, saved cookies or persistent native credentials are used.
+necessary. The local Touch deployment enables `SB_TRUSTED_LAN=1`: playback
+and browser management require no pairing PIN or cookie on its trusted private
+IPv4 network. TouchPlay starts the session immediately when launched and never
+calls the pairing endpoint or saves credentials. A Base deployment with paired
+access enabled instead requires a different client; this CLI uses PIN-free access.
 
 Press P to pause, R to resume, S or Ctrl+C to Stop. Keep the console open while
 paused. Closing/terminating the process or deliberately sleeping/disconnecting
@@ -86,5 +87,5 @@ is milestone 5. No firewall settings are changed by this application.
   device lease remains the fallback. Failed/preempted/expired sessions exit 1;
   completed or explicitly stopped sessions exit 0.
 
-Persistent pairing, GUI/tray, repeated-launch forwarding, Explorer verbs,
+GUI/tray, repeated-launch forwarding, Explorer verbs,
 firewall installation and release qualification are later milestones.
