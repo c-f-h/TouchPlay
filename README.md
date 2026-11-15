@@ -1,0 +1,90 @@
+# TouchPlay — milestone 3 native CLI
+
+Windows x64 C++20 application serving one MP3/FLAC to a standalone Squeezebox
+Touch. This is the host implementation for milestone 3. Base/Radio milestone 4
+deployment and audible codec qualification are still required. The currently
+installed Touch software does not expose the new playback API.
+
+## Build and test
+
+Install Visual Studio 2022 with Desktop development with C++ and a Windows SDK.
+From PowerShell in this repository:
+
+```powershell
+./tools/build.ps1
+```
+
+The bootstrap downloads CMake 3.31.6, TagLib 2.1.1, utf8cpp 4.0.6,
+cpp-httplib 0.18.3 and nlohmann/json 3.11.3 into `.cache`, verifies the locked
+SHA-256 values, and extracts missing tools/sources locally. No global install
+or PATH changes are made. The VS x64 generator discovers the compiler without
+a developer shell. Later builds can run offline with a populated cache.
+`build/Release/touchplay_tests.exe` prints the individual test groups.
+
+`out/TouchPlay.exe` uses the static MSVC CRT and statically linked dependencies;
+its remaining DLL imports are Windows components. Python, Node, browsers,
+services and a developer runtime are not required for playback. A separate
+clean-machine run has not been performed. Builds are reproducible from pinned
+inputs; byte-identical output across machines/toolchains is not promised.
+Third-party notices and licenses accompany the executable in `out/`.
+
+## Development playback
+
+After deploying the coordinated Base/Radio milestone 4 candidate:
+
+```powershell
+./out/TouchPlay.exe --device 10.0.0.2 -- 'C:\Music\Artist\Track.mp3'
+```
+
+The default Base control port is 80; override with `--port <number>` if
+necessary. Display a physical, short-lived pairing PIN using the Touch's Web
+Access screen, then enter it at the console. Each invocation redeems a fresh
+PIN using `/api/auth/pair`. Its temporary browser cookie stays in process memory.
+No SSH credentials, saved cookies or persistent native credentials are used.
+
+Press P to pause, R to resume, S or Ctrl+C to Stop. Keep the console open while
+paused. Closing/terminating the process or deliberately sleeping/disconnecting
+the laptop ends availability; the Touch's lease provides cleanup if Stop cannot
+be acknowledged. During a session the app prevents automatic system idle sleep,
+allows the screen to sleep, and clears the request when it exits.
+
+The listener starts before Play submission and binds exclusively to the IPv4
+interface selected by the route to the device, on an available high port. Only
+the device IP and the two random token paths can retrieve data. Windows Firewall
+may require permission on the private LAN; automatic firewall/menu installation
+is milestone 5. No firewall settings are changed by this application.
+
+## Contract and limits
+
+* Wide-character read-only file access, including extended-length/Unicode paths;
+  the stable file handle denies write/delete sharing for the session.
+* TagLib identifies Layer III MP3/FLAC and reads title/artist/album and fast
+  properties. The title falls back to the filename. Duration is omitted when
+  unavailable; MP3 duration without Xing information can be an estimate. Tags are
+  never written. Other codecs/containers are rejected even if renamed `.mp3`.
+* Metadata reads have an 8 MiB block limit and a 32 MiB cumulative budget.
+  Corrupt/oversized metadata fails before playback instead of triggering an
+  unbounded scan. Compressed ID3 tags are not supported (zlib is disabled).
+* Embedded front cover, then `cover.jpg`, `cover.png`, `folder.jpg`, `folder.png`,
+  then a generic image. Artwork source limit: 8 MiB, 8192 pixels per side and
+  16,777,216 pixels total. WIC applies JPEG EXIF orientation, preserves aspect,
+  and emits a PNG no larger than 320×320 or 512 KiB. Broken artwork falls back.
+* HTTP/1.0 and 1.1 GET/HEAD, fixed lengths, single byte ranges, suffix/open ranges
+  and 416 responses. No compression, redirects or directory exposure. Streaming
+  uses 64 KiB buffers. Four workers and eight queued connections are bounded;
+  one audio body is allowed at a time, leaving workers for cover/HEAD.
+  Header/read/write timeouts are three seconds; persistent connections close.
+* WinHTTP runs on the independent control thread (the console's main thread),
+  with no proxy, redirects, implicit authentication or persisted cookies. API
+  responses are bounded to 8 KiB and each synchronous operation is timed out.
+* Status polling is once per second and heartbeat every five seconds during the
+  session. Create and command retries retain their IDs. Every command carries
+  the accepted boot ID and generation; status identity/revision is checked.
+  Audio EOF never ends the application: only confirmed terminal playback does.
+* Control loss requests owner-guarded Stop, attempts bounded recovery for twelve
+  seconds (plus an in-flight operation timeout), and exits with an error. The
+  device lease remains the fallback. Failed/preempted/expired sessions exit 1;
+  completed or explicitly stopped sessions exit 0.
+
+Persistent pairing, GUI/tray, repeated-launch forwarding, Explorer verbs,
+firewall installation and release qualification are later milestones.

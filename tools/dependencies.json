@@ -1,0 +1,7 @@
+[
+  {"file":"cmake.zip","directory":"cmake-3.31.6-windows-x86_64","url":"https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip","sha256":"D163CD3AB4959B0A53FA8988F2DDBD2E6C501658201E6A154386BAD9DBE4F836"},
+  {"file":"taglib.zip","directory":"taglib-2.1.1","url":"https://codeload.github.com/taglib/taglib/zip/refs/tags/v2.1.1","sha256":"001975605F69D54A3AA5F5468061E41F1428C8C02BF7D58D9BDEC3113B48B3FF"},
+  {"file":"utfcpp.zip","directory":"utfcpp-4.0.6","url":"https://codeload.github.com/nemtrif/utfcpp/zip/refs/tags/v4.0.6","sha256":"9633E55568DA90A98DCC221245370279191754BF298804B772B3F2D1AAEC3136"},
+  {"file":"httplib.h","url":"https://raw.githubusercontent.com/yhirose/cpp-httplib/v0.18.3/httplib.h","sha256":"A0A0C13DC086663863DBE6730A19716F7D3744904B6205496E8301750814DBD5"},
+  {"file":"json.hpp","url":"https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp","sha256":"9BEA4C8066EF4A1C206B2BE5A36302F8926F7FDC6087AF5D20B417D0CF103EA6"}
+]
