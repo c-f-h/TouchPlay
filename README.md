@@ -90,7 +90,8 @@ The native window shows title, artist, album, prepared cover, confirmed Touch
 state and elapsed/total time. Unknown duration is labelled honestly. Progress
 comes from the Touch; it is never inferred from file transfer or a local timer.
 Pause changes to Resume only after confirmed paused status. A paused session
-stays open. Drag the timeline or use its arrow keys to seek when the Touch and
+stays open. Use **−10 s** and **+10 s** to jump backward and forward. Drag the
+timeline or use its arrow keys to seek when the Touch and
 the selected MP3 or FLAC support it. The timeline previews the requested time
 and then displays the position confirmed by the Touch. Files without a verified
 seek index keep the progress bar. **Volume −** and **Volume +** send one volume step to the Touch

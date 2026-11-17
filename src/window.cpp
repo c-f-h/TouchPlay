@@ -10,6 +10,8 @@
 
 namespace tp {
 using Microsoft::WRL::ComPtr;
+static constexpr int jump_back_id = 105, jump_forward_id = 106;
+static constexpr uint64_t jump_ms = 10000;
 static std::wstring time_text(uint64_t ms) {
     auto seconds = ms / 1000;
     auto tail = seconds % 60;
@@ -31,7 +33,8 @@ struct PlayerWindow::Impl {
     int result = 1;
     HWND window = nullptr, heading = nullptr, artist_label = nullptr, album_label = nullptr,
          state_label = nullptr, time_label = nullptr, progress = nullptr, timeline = nullptr, pause = nullptr,
-         stop = nullptr, volume_down = nullptr, volume_up = nullptr, note = nullptr, artwork = nullptr;
+         stop = nullptr, volume_down = nullptr, volume_up = nullptr, jump_back = nullptr,
+         jump_forward = nullptr, note = nullptr, artwork = nullptr;
     HFONT font = nullptr, title_font = nullptr;
     HBITMAP bitmap = nullptr;
     UINT dpi = 96;
@@ -39,6 +42,14 @@ struct PlayerWindow::Impl {
     void wake_worker() {
         wake_pending = true;
         input.notify_one();
+    }
+    bool can_seek() const {
+        return seekable && controllable && !seeking && !closing && !done && command.empty();
+    }
+    void submit_seek(uint64_t target) {
+        preview = seek_target = target;
+        seeking = true;
+        wake_worker();
     }
     static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         auto self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -64,6 +75,17 @@ struct PlayerWindow::Impl {
                     case 104: self->command = "volume_up"; break;
                 }
                 self->wake_worker();
+            }
+            return 0;
+        }
+        if (msg == WM_COMMAND && (LOWORD(w) == jump_back_id || LOWORD(w) == jump_forward_id)) {
+            std::lock_guard lock(self->mutex);
+            if (self->can_seek() && !self->preview) {
+                auto position = std::min(self->position, self->duration - 1);
+                auto target = LOWORD(w) == jump_back_id
+                    ? position - std::min(position, jump_ms)
+                    : std::min(position + jump_ms, self->duration - 1);
+                if (target != position) self->submit_seek(target);
             }
             return 0;
         }
@@ -133,11 +155,9 @@ struct PlayerWindow::Impl {
         std::lock_guard lock(mutex);
         if (cover_revision != shown_cover) { decode_cover(); shown_cover = cover_revision; }
         SetWindowTextW(heading, title.c_str()); SetWindowTextW(artist_label, artist.c_str()); SetWindowTextW(album_label, album.c_str());
-        if (preview && !seeking && !dragging && !closing && controllable &&
+        if (preview && !dragging && can_seek() &&
             std::chrono::steady_clock::now() >= submit_after) {
-            seek_target = preview;
-            seeking = true;
-            wake_worker();
+            submit_seek(*preview);
         }
         SetWindowTextW(state_label, closing && !done ? L"Stopping… Waiting for the Touch" : seeking && !done ? L"Seeking…" : state.c_str());
         auto times = time_text(preview.value_or(position)) + L" / " + (duration ? time_text(duration) : L"duration unknown");
@@ -145,13 +165,16 @@ struct PlayerWindow::Impl {
         SendMessageW(progress, PBM_SETPOS, duration ? static_cast<WPARAM>(std::min(1.0, static_cast<double>(position) / duration) * 1000) : 0, 0);
         ShowWindow(progress, seekable ? SW_HIDE : SW_SHOWNA);
         ShowWindow(timeline, seekable ? SW_SHOWNA : SW_HIDE);
-        if (seekable && !preview) {
+        if (seekable && (!preview || seeking)) {
             SendMessageW(timeline, TBM_SETRANGEMAX, FALSE, static_cast<LPARAM>(duration - 1));
-            SendMessageW(timeline, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::min(position, duration - 1)));
+            SendMessageW(timeline, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::min(preview.value_or(position), duration - 1)));
         }
         SetWindowTextW(pause, paused ? L"Resume" : L"Pause");
         bool controls_enabled = controllable && !closing && !done && command.empty();
-        EnableWindow(timeline, seekable && controls_enabled && !seeking);
+        EnableWindow(timeline, can_seek());
+        const bool jump_enabled = can_seek() && !preview;
+        EnableWindow(jump_back, jump_enabled && position > 0);
+        EnableWindow(jump_forward, jump_enabled && position < duration - 1);
         EnableWindow(pause, controls_enabled && !seeking);
         EnableWindow(volume_down, controls_enabled);
         EnableWindow(volume_up, controls_enabled);
@@ -204,6 +227,8 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     p.time_label = p.child(L"STATIC", L"0:00 / duration unknown", SS_LEFT, 24, 228, 300, 24);
     p.pause = p.child(L"BUTTON", L"Pause", WS_TABSTOP | BS_PUSHBUTTON, 352, 228, 96, 32, 101);
     p.stop = p.child(L"BUTTON", L"Stop", WS_TABSTOP | BS_PUSHBUTTON, 460, 228, 96, 32, 102);
+    p.jump_back = p.child(L"BUTTON", L"−10 s", WS_TABSTOP | WS_DISABLED | BS_PUSHBUTTON, 24, 274, 96, 32, jump_back_id);
+    p.jump_forward = p.child(L"BUTTON", L"+10 s", WS_TABSTOP | WS_DISABLED | BS_PUSHBUTTON, 132, 274, 96, 32, jump_forward_id);
     p.volume_down = p.child(L"BUTTON", L"Volume −", WS_TABSTOP | BS_PUSHBUTTON, 352, 274, 96, 32, 103);
     p.volume_up = p.child(L"BUTTON", L"Volume +", WS_TABSTOP | BS_PUSHBUTTON, 460, 274, 96, 32, 104);
     p.note = p.child(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 24, 330, 532, 52);
