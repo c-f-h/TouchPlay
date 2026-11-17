@@ -3,6 +3,8 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <stdexcept>
 #include <utility>
 
@@ -15,20 +17,25 @@ static std::wstring time_text(uint64_t ms) {
 }
 struct PlayerWindow::Impl {
     std::mutex mutex;
+    std::condition_variable input;
     std::atomic<bool> closing{false};
-    std::wstring title = L"Opening file…", artist, album, state = L"Connecting…", notice;
+    std::wstring title = L"Opening file…", artist, album, state = L"Connecting…", notice, volume_notice;
     std::string command;
     std::vector<char> cover;
     uint64_t position = 0, duration = 0, cover_revision = 0, shown_cover = 0;
-    bool paused = false, controllable = false, done = false;
+    bool paused = false, controllable = false, done = false, wake_pending = false;
     int result = 1;
     HWND window = nullptr, heading = nullptr, artist_label = nullptr, album_label = nullptr,
          state_label = nullptr, time_label = nullptr, progress = nullptr, pause = nullptr,
-         stop = nullptr, note = nullptr, artwork = nullptr;
+         stop = nullptr, volume_down = nullptr, volume_up = nullptr, note = nullptr, artwork = nullptr;
     HFONT font = nullptr, title_font = nullptr;
     HBITMAP bitmap = nullptr;
     UINT dpi = 96;
     int scale(int n) const { return MulDiv(n, dpi, 96); }
+    void wake_worker() {
+        wake_pending = true;
+        input.notify_one();
+    }
     static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         auto self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (msg == WM_NCCREATE) {
@@ -40,13 +47,19 @@ struct PlayerWindow::Impl {
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == 102)) {
             std::lock_guard lock(self->mutex);
             if (self->done) DestroyWindow(hwnd);
-            else { self->closing = true; self->command.clear(); }
+            else { self->closing = true; self->command.clear(); self->wake_worker(); }
             return 0;
         }
-        if (msg == WM_COMMAND && LOWORD(w) == 101) {
+        if (msg == WM_COMMAND && (LOWORD(w) == 101 || LOWORD(w) == 103 || LOWORD(w) == 104)) {
             std::lock_guard lock(self->mutex);
-            if (self->controllable && !self->closing && !self->done)
-                self->command = self->paused ? "play" : "pause";
+            if (self->controllable && !self->closing && !self->done && self->command.empty()) {
+                switch (LOWORD(w)) {
+                    case 101: self->command = self->paused ? "play" : "pause"; break;
+                    case 103: self->command = "volume_down"; break;
+                    case 104: self->command = "volume_up"; break;
+                }
+                self->wake_worker();
+            }
             return 0;
         }
         if (msg == WM_TIMER) { self->refresh(); return 0; }
@@ -108,10 +121,18 @@ struct PlayerWindow::Impl {
         SetWindowTextW(time_label, times.c_str());
         SendMessageW(progress, PBM_SETPOS, duration ? static_cast<WPARAM>(std::min(1.0, static_cast<double>(position) / duration) * 1000) : 0, 0);
         SetWindowTextW(pause, paused ? L"Resume" : L"Pause");
-        EnableWindow(pause, controllable && !closing && !done && command.empty());
+        bool controls_enabled = controllable && !closing && !done && command.empty();
+        EnableWindow(pause, controls_enabled);
+        EnableWindow(volume_down, controls_enabled);
+        EnableWindow(volume_up, controls_enabled);
         EnableWindow(stop, !closing || done);
         SetWindowTextW(stop, done ? L"Close" : L"Stop");
-        SetWindowTextW(note, notice.c_str());
+        auto details = notice;
+        if (!done && !volume_notice.empty()) {
+            if (!details.empty()) details += L"\r\n";
+            details += volume_notice;
+        }
+        SetWindowTextW(note, details.c_str());
         if (done && (result == 0 || closing)) DestroyWindow(window);
     }
     ~Impl() {
@@ -130,7 +151,7 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     cls.lpszClassName = L"TouchPlay.Player"; cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION); cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("Cannot register playback window");
-    RECT bounds{0, 0, p.scale(580), p.scale(340)};
+    RECT bounds{0, 0, p.scale(580), p.scale(392)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRectExForDpi(&bounds, style, FALSE, 0, p.dpi);
     p.window = CreateWindowExW(0, cls.lpszClassName, wide("TouchPlay — " + device).c_str(), style,
@@ -149,8 +170,12 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     p.time_label = p.child(L"STATIC", L"0:00 / duration unknown", SS_LEFT, 24, 228, 300, 24);
     p.pause = p.child(L"BUTTON", L"Pause", WS_TABSTOP | BS_PUSHBUTTON, 352, 228, 96, 32, 101);
     p.stop = p.child(L"BUTTON", L"Stop", WS_TABSTOP | BS_PUSHBUTTON, 460, 228, 96, 32, 102);
-    p.note = p.child(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 24, 278, 532, 52);
+    p.volume_down = p.child(L"BUTTON", L"Volume −", WS_TABSTOP | BS_PUSHBUTTON, 352, 274, 96, 32, 103);
+    p.volume_up = p.child(L"BUTTON", L"Volume +", WS_TABSTOP | BS_PUSHBUTTON, 460, 274, 96, 32, 104);
+    p.note = p.child(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 24, 330, 532, 52);
     EnableWindow(p.pause, FALSE);
+    EnableWindow(p.volume_down, FALSE);
+    EnableWindow(p.volume_up, FALSE);
     if (!SetTimer(p.window, 1, 100, nullptr)) throw std::runtime_error("Cannot start playback window updates");
 }
 PlayerWindow::~PlayerWindow() = default;
@@ -160,6 +185,7 @@ void PlayerWindow::media(const Media& m) {
     impl_->cover = m.cover; ++impl_->cover_revision;
     impl_->duration = m.duration_ms; impl_->position = 0; impl_->state = L"Connecting…";
     impl_->paused = impl_->controllable = false; impl_->command.clear(); impl_->notice.clear();
+    impl_->volume_notice.clear();
 }
 void PlayerWindow::status(const Json& s) {
     std::lock_guard lock(impl_->mutex);
@@ -171,8 +197,14 @@ void PlayerWindow::status(const Json& s) {
     if (!reason.empty()) impl_->state += L" — " + wide(reason);
 }
 void PlayerWindow::report(const std::string& text) { std::lock_guard lock(impl_->mutex); impl_->notice = wide(text); }
+void PlayerWindow::volume_report(const std::string& text) { std::lock_guard lock(impl_->mutex); impl_->volume_notice = wide(text); }
 bool PlayerWindow::cancelled() const { return impl_->closing; }
 std::string PlayerWindow::action() { std::lock_guard lock(impl_->mutex); return std::exchange(impl_->command, {}); }
+void PlayerWindow::wait(unsigned ms) {
+    std::unique_lock lock(impl_->mutex);
+    impl_->input.wait_for(lock, std::chrono::milliseconds(ms), [&] { return impl_->wake_pending; });
+    impl_->wake_pending = false;
+}
 int PlayerWindow::run(const std::function<int()>& worker) {
     ShowWindow(impl_->window, SW_SHOWNORMAL);
     std::thread session([&] {

@@ -90,13 +90,17 @@ The native window shows title, artist, album, prepared cover, confirmed Touch
 state and elapsed/total time. Unknown duration is labelled honestly. Progress
 comes from the Touch; it is never inferred from file transfer or a local timer.
 Pause changes to Resume only after confirmed paused status. A paused session
-stays open. Stop or window close waits for the owned session's terminal
+stays open. **Volume −** and **Volume +** send one volume step to the Touch
+through its existing Virtual Touch remote controls. The buttons work while
+playing or paused, and the Touch keeps its current volume when a track starts.
+Stop or window close waits for the owned session's terminal
 acknowledgement, then exits; minimization leaves playback running. Failures show
 an inline explanation after releasing file/listener, sleep request and instance
 ownership, so a new invocation can start while the error remains visible.
 
-Add `--console` before `--` for the original CLI: P pauses, R resumes, S or
-Ctrl+C stops. Console and GUI invocations share the same per-device owner.
+Add `--console` before `--` for the CLI. P pauses, R resumes, S or Ctrl+C stops,
+and `-` and `+` adjust Touch volume. Console and GUI invocations share the same
+per-device owner.
 Deliberate sleep, lid actions, termination or network disconnection end file
 availability; the Touch's lease provides cleanup when Stop cannot be acknowledged.
 During a session the app prevents automatic system idle sleep, allows the screen
@@ -131,9 +135,10 @@ grant Windows Firewall permission on the Private network profile.
   (or on the main thread in console mode),
   with no proxy, redirects, implicit authentication or persisted cookies. API
   responses are bounded to 8 KiB and each synchronous operation is timed out.
-* Status polling is once per second and heartbeat every five seconds during the
-  session. Create and command retries retain their IDs. Every command carries
-  the accepted boot ID and generation; status identity/revision is checked.
+* Status polling is once per second while idle and also follows window controls.
+  The heartbeat is every five seconds during the session. Create and playback
+  command retries retain their IDs. Playback commands carry the accepted boot
+  ID and generation, and the app checks status identity and revision.
   Audio EOF never ends the application: only confirmed terminal playback does.
 * Control loss requests owner-guarded Stop, attempts bounded recovery for twelve
   seconds (plus an in-flight operation timeout), and exits with an error. The

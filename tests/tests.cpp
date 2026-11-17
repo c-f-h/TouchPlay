@@ -195,6 +195,48 @@ int wmain(int argc, wchar_t** argv) {
     test("unreachable control has bounded reconnect and stable Stop id", [] { Fake f; f.unavailable = true; auto start = std::chrono::steady_clock::now(); fails([&] { run_session(f, {}, quick()); }, "unavailable did not fail"); expect(std::chrono::steady_clock::now()-start < std::chrono::seconds(1) && f.stops > 1, "unbounded recovery"); });
     test("cancel waits for terminal Stop acknowledgement", [] { Fake f; auto o = quick(); o.cancelled = [] { return true; }; expect(run_session(f, {}, o) == 0 && f.stops == 1, "cancel cleanup failed"); });
     test("pause resume and explicit Stop use guarded commands", [] { Fake f; auto o = quick(); int n = 0; o.action = [&] { return ++n == 1 ? "pause" : n == 2 ? "play" : "stop"; }; expect(run_session(f, {}, o) == 0 && f.stops == 1 && f.poll == 3, "controls failed"); });
+    test("relative volume uses the remote lease and a rejected step leaves playback running", [] {
+        struct Remote : Fake {
+            std::string client;
+            unsigned leases = 0;
+            std::vector<std::string> steps;
+            Response request(const std::string& method, const std::string& path, const Json& body) override {
+                if (path == "/api/remote/session") {
+                    expect(method == "POST" && body.at("source") == "fb0", "incorrect remote lease request");
+                    if (client.empty()) client = body.at("client").get<std::string>();
+                    expect(body.at("client") == client && !client.empty(), "remote lease client changed");
+                    ++leases;
+                    return {200, {{"readonly", false}}};
+                }
+                if (path == "/api/remote/input") {
+                    steps.push_back(body.at("control").get<std::string>());
+                    expect(method == "POST" && body.at("client") == client && body.at("phase") == "short" &&
+                           body.at("sequence") == steps.size() && leases == steps.size(), "incorrect volume input");
+                    if (steps.size() == 1) return {423, {{"error", "Remote controls locked"}}};
+                    return {202, Json::object()};
+                }
+                return Fake::request(method, path, body);
+            }
+        } f;
+        auto o = quick();
+        std::vector<std::string> notices;
+        o.volume_report = [&](const auto& message) { notices.push_back(message); };
+        o.action = [&]() -> std::string {
+            if (f.poll == 2) return "volume_up";    // Playing.
+            if (f.poll == 3) return "volume_down";  // Paused.
+            return {};
+        };
+        expect(run_session(f, {}, o) == 0 && f.stops == 0 && f.poll == 5, "volume failure disrupted playback");
+        expect(f.steps == std::vector<std::string>{"volume_up", "volume_down"}, "volume steps were missing or repeated");
+        expect(notices.size() == 2 && notices[0].find("Remote controls locked") != std::string::npos && notices[1].empty(), "volume result not reported");
+
+        Remote closing;
+        o = quick();
+        o.action = [&]() -> std::string { return closing.poll == 2 ? "volume_up" : ""; };
+        o.cancelled = [&] { return closing.leases > 0; };
+        expect(run_session(closing, {}, o) == 0 && closing.stops == 1 && closing.leases == 1 && closing.steps.empty(),
+               "volume input dispatched after closing during lease setup");
+    });
     test("terminal failure exits without resurrecting playback", [] { Fake f; f.states = {"failed"}; expect(run_session(f, {}, quick()) == 1 && f.poll == 1 && f.beats == 0, "failed terminal not honored"); });
     test("bounded WIC generic, malformed and oversized covers", [] {
         auto cover = prepare_cover({}); expect(!cover.empty() && cover.size() <= 512*1024, "generic cover invalid");

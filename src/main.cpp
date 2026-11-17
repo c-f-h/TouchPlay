@@ -85,7 +85,7 @@ int wmain(int argc, wchar_t** argv) {
         if (console) SetConsoleCtrlHandler(interrupt, TRUE);
         if (!SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)) throw std::runtime_error("Cannot request active-session sleep prevention");
         struct Sleep { ~Sleep() { SetThreadExecutionState(ES_CONTINUOUS); SetConsoleCtrlHandler(interrupt, FALSE); } } sleep;
-        if (console) std::cerr << candidate_media.title << "\nControls: P pause, R resume, S stop, Ctrl+C stop.\n";
+        if (console) std::cerr << candidate_media.title << "\nControls: P pause, R resume, S stop, +/- Touch volume, Ctrl+C stop.\n";
         tp::SessionOptions options;
         options.replacement = [&]() -> tp::Json {
             auto next = instance->take();
@@ -102,10 +102,23 @@ int wmain(int argc, wchar_t** argv) {
         options.replacement_rejected = [&](const std::string& error) { candidate.reset(); candidate_media.file.reset(); report(error); };
         options.cancelled = [&] { return cancelled.load() || (window && window->cancelled()); };
         options.report = [&](const std::string& state) { if (console || state.find("Control unavailable") == 0) report(state); };
+        options.volume_report = [&](const std::string& error) {
+            if (window) window->volume_report(error);
+            else if (!error.empty()) report(error);
+        };
         options.status = [&](const tp::Json& status) { if (window) window->status(status); };
+        if (window) options.wait = [&](unsigned ms) { window->wait(ms); };
         options.action = [&] {
             if (window) return window->action();
-            if (_kbhit()) { int key = _getwch(); if (key == 'p' || key == 'P') return std::string("pause"); if (key == 'r' || key == 'R') return std::string("play"); if (key == 's' || key == 'S') return std::string("stop"); }
+            if (_kbhit()) {
+                switch (_getwch()) {
+                    case 'p': case 'P': return std::string("pause");
+                    case 'r': case 'R': return std::string("play");
+                    case 's': case 'S': return std::string("stop");
+                    case '-': return std::string("volume_down");
+                    case '+': return std::string("volume_up");
+                }
+            }
             return std::string();
         };
         return tp::run_session(control, create, options);

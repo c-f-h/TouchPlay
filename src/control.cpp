@@ -76,6 +76,8 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
     Clock::time_point stop_deadline{};
     uint64_t revision = 0;
     std::string previous;
+    std::string remote_client;
+    unsigned remote_sequence = 0;
     Json pending;
     Json replacement;
     Clock::time_point replacement_deadline{};
@@ -125,7 +127,23 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
             try {
                 if (pending.is_null() && !stopping && replacement.is_null()) {
                     auto action = options.action();
-                    if (action == "pause" || action == "play" || action == "stop") {
+                    if (action == "volume_down" || action == "volume_up") {
+                        // Relative volume steps are device-wide remote inputs. Renew
+                        // the short lease on demand and send each step only once.
+                        try {
+                            if (remote_client.empty()) remote_client = random_id();
+                            auto lease = require(http.request("POST", "/api/remote/session", {{"client", remote_client}, {"source", "fb0"}}), 200);
+                            if (!options.cancelled()) {
+                                if (lease.at("readonly").get<bool>()) throw std::runtime_error("Web management is read-only");
+                                require(http.request("POST", "/api/remote/input", {
+                                    {"client", remote_client}, {"control", action}, {"phase", "short"}, {"sequence", ++remote_sequence}
+                                }), 202);
+                                options.volume_report("");
+                            }
+                        } catch (const std::exception& e) {
+                            options.volume_report(std::string("Touch volume: ") + e.what());
+                        }
+                    } else if (action == "pause" || action == "play" || action == "stop") {
                         pending = guard; pending["command_id"] = random_id(); pending["action"] = action;
                         if (action == "stop") { stopping = true; stop_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms); }
                     }

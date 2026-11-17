@@ -20,13 +20,15 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
     host = route.getsockname()[0]
 lock = threading.Lock()
 sessions, commands = [], []
+volume_inputs = []
+remote_client = None
 state, revision = 'playing', 1
 offline = False
 class API(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
     def request(self):
-        global state, revision
+        global state, revision, remote_client
         body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         if offline:
             self.send_response(503)
@@ -38,6 +40,14 @@ class API(BaseHTTPRequestHandler):
             status = 200 if self.command == 'GET' else 202
             if self.path.endswith('/capabilities'):
                 reply = dict(api_version=1, ready=True, boot_id='aabb')
+            elif self.path == '/api/remote/session':
+                remote_client = body['client']
+                status, reply = 200, dict(ok=True, readonly=False, lease_seconds=15)
+            elif self.path == '/api/remote/input':
+                assert remote_client and body['client'] == remote_client and body['phase'] == 'short'
+                assert body['control'] in ('volume_up', 'volume_down')
+                volume_inputs.append(body)
+                reply = dict(ok=True)
             else:
                 if self.path == '/api/local-playback/sessions':
                     sessions.append(body)
@@ -91,7 +101,7 @@ primary = launch(first)
 def snapshot():
     with lock:
         value = dict(host=host, port=server.server_port, pid=primary.pid, exit_code=primary.poll(),
-                    state=state, sessions=sessions, commands=commands,
+                    state=state, sessions=sessions, commands=commands, volume_inputs=volume_inputs,
                     executable_sha256=hashlib.sha256((root / 'out/TouchPlay.exe').read_bytes()).hexdigest())
         value['listeners'] = []
         for session in sessions:

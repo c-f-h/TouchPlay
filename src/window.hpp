@@ -12,8 +12,10 @@ public:
     void media(const Media&);
     void status(const Json&);
     void report(const std::string&);
+    void volume_report(const std::string&);
     bool cancelled() const;
     std::string action();
+    void wait(unsigned ms);
     int run(const std::function<int()>& worker);
 };
 }
