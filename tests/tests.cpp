@@ -319,6 +319,16 @@ int wmain(int argc, wchar_t** argv) {
         Media media; media.file = std::make_shared<File>(path.wstring()); media.format = "mp3"; media.cover = prepare_cover({});
         auto before = working_set();
         auto server = std::make_unique<FileServer>(media, "127.0.0.1", "127.0.0.1"); auto url = server->audio_url(); auto route = url.substr(url.find('/', 7));
+        httplib::Client resumed("127.0.0.1", server->port());
+        resumed.set_read_timeout(10);
+        size_t resumed_bytes = 0;
+        auto response = resumed.Get(route, {{"Range", "bytes=0-16777215"}}, [&](const char*, size_t size) {
+            if (!resumed_bytes) std::this_thread::sleep_for(std::chrono::seconds(5));
+            resumed_bytes += size;
+            return true;
+        });
+        expect(response && response->status == 206 && resumed_bytes == 16777216,
+               "audio transfer truncated when the reader briefly stopped");
         SOCKET slow = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(static_cast<u_short>(server->port())); InetPtonA(AF_INET,"127.0.0.1", &addr.sin_addr);
         expect(connect(slow, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0, "slow client failed");
         auto request = "GET " + route + " HTTP/1.1\r\nHost: localhost\r\n\r\n"; send(slow, request.data(), static_cast<int>(request.size()), 0);
@@ -329,7 +339,7 @@ int wmain(int argc, wchar_t** argv) {
         auto after = working_set(); auto delta = after - std::min(before, after); std::cout << "  512 MiB file: working-set growth " << delta << " bytes\n";
         expect(delta < 24*1024*1024, "memory scaled with large file");
         auto stopping = std::chrono::steady_clock::now(); server.reset();
-        expect(std::chrono::steady_clock::now()-stopping < std::chrono::seconds(5),"stalled client prevented shutdown");
+        expect(std::chrono::steady_clock::now()-stopping < std::chrono::seconds(2),"stalled client prevented prompt shutdown");
         closesocket(slow); media.file.reset();
         HANDLE writable = CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         expect(writable != INVALID_HANDLE_VALUE,"selected file handle leaked after shutdown"); CloseHandle(writable);

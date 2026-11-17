@@ -194,7 +194,8 @@ void PlayerWindow::status(const Json& s) {
     impl_->position = s.value("position_ms", uint64_t(0));
     impl_->state = wide(state);
     auto reason = s.value("terminal_reason", std::string());
-    if (!reason.empty()) impl_->state += L" — " + wide(reason);
+    if (reason == "transfer_interrupted") impl_->notice = L"Audio transfer interrupted";
+    else if (!reason.empty()) impl_->state += L" — " + wide(reason);
 }
 void PlayerWindow::report(const std::string& text) { std::lock_guard lock(impl_->mutex); impl_->notice = wide(text); }
 void PlayerWindow::volume_report(const std::string& text) { std::lock_guard lock(impl_->mutex); impl_->volume_notice = wide(text); }

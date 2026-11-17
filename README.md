@@ -130,7 +130,10 @@ grant Windows Firewall permission on the Private network profile.
   and 416 responses. No compression, redirects or directory exposure. Streaming
   uses 64 KiB buffers. Four workers and eight queued connections are bounded;
   one audio body is allowed at a time, leaving workers for cover/HEAD.
-  Header/read/write timeouts are three seconds; persistent connections close.
+  Request reads time out after three seconds. Response writes allow up to 60
+  seconds without progress and cancel when the file server stops. Connections
+  close after each response. The latest audio transfer error is recorded in
+  `%LOCALAPPDATA%\TouchPlay\last-transfer-error.log`.
 * WinHTTP runs on a session worker independent of the native message loop
   (or on the main thread in console mode),
   with no proxy, redirects, implicit authentication or persisted cookies. API
