@@ -68,6 +68,8 @@ struct SessionOptions {
     std::function<bool()> cancelled = [] { return false; };
     std::function<std::string()> action = [] { return std::string(); };
     std::function<void(const std::string&)> report = [](const std::string&) {};
+    // Confirmed, identity/revision-checked status, including unchanged paused polls.
+    std::function<void(const Json&)> status = [](const Json&) {};
     std::function<void(unsigned)> wait;
     // Prepare a successor without dropping the current file/listener. Null means none.
     std::function<Json()> replacement = [] { return Json(); };

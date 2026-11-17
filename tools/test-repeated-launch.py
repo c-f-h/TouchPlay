@@ -75,7 +75,7 @@ class API(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer((host, 0), API)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
-base = [str(exe), '--device', host, '--port', str(server.server_port), '--']
+base = [str(exe), '--console', '--device', host, '--port', str(server.server_port), '--']
 primary = None
 temporary = tempfile.TemporaryDirectory(prefix='TouchPlay-forward-')
 try:

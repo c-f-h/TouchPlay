@@ -17,7 +17,7 @@ $imports = & $dumpbin /dependents (Join-Path $root 'out/TouchPlay.exe')
 if ($LASTEXITCODE) { throw 'PE dependency inspection failed' }
 $imports | Set-Content (Join-Path $evidence 'pe-imports.txt')
 $dlls = @($imports | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
-if (!$dlls.Count -or ($dlls | Where-Object { $_ -notin @('WINHTTP.dll','ole32.dll','bcrypt.dll','WS2_32.dll','KERNEL32.dll','ADVAPI32.dll') })) {
+if (!$dlls.Count -or ($dlls | Where-Object { $_ -notin @('WINHTTP.dll','ole32.dll','bcrypt.dll','WS2_32.dll','KERNEL32.dll','ADVAPI32.dll','USER32.dll','GDI32.dll','COMCTL32.dll') })) {
     throw 'Unexpected runtime DLL dependency; review clean-machine requirements'
 }
 $sources = @(& git -C $root ls-files | ForEach-Object {
@@ -28,7 +28,7 @@ $workspace = Split-Path $root -Parent
 $manifest = [ordered]@{
     recorded_at = (Get-Date).ToString('o')
     milestone = 5
-    status = 'Single-instance/session replacement host checks; GUI and Explorer integration pending; not hardware-qualified'
+    status = 'Native window and single-instance/session replacement host checks; Explorer integration pending; not hardware-qualified'
     touch_accessed = $false
     clean_machine_run = $false
     source_commit = (& git -C $root rev-parse HEAD)

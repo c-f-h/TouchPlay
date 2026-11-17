@@ -1,10 +1,11 @@
-# TouchPlay — native CLI and repeated-launch forwarding
+# TouchPlay — native playback window and command line
 
 Windows x64 C++20 application serving one MP3/FLAC to a standalone Squeezebox
-Touch. The coordinated Base/Radio candidate is deployed, and this CLI now uses
+Touch. The coordinated Base/Radio candidate is deployed, and this application uses
 PIN-free access on the trusted private network. Milestone 4 MP3 hardware
 acceptance is complete. Milestone 5 single-instance/replacement work is
-host-tested; its hardware acceptance, GUI and Explorer integration remain.
+host-tested. The native playback window is implemented and host-qualified;
+physical acceptance and Explorer/firewall integration remain.
 
 ## Build and test
 
@@ -41,7 +42,7 @@ Run the same command with another filename to replace the current track. One
 owner runs per Windows user, device IPv4 address and control port (including
 across that user's desktop sessions). Further processes forward the absolute
 filename through a local named pipe and exit after it is queued. The owner
-reports validation errors in its console; a forwarding exit code of zero means
+reports validation errors in its window (or console with `--console`); a forwarding exit code of zero means
 queued, not confirmed playback. Unsupported/unreadable files leave the current
 track intact, including while paused. The old listener remains until the Touch
 accepts the replacement, then closes; controls use the new session identity.
@@ -62,11 +63,21 @@ IPv4 network. TouchPlay starts the session immediately when launched and never
 calls the pairing endpoint or saves credentials. A Base deployment with paired
 access enabled instead requires a different client; this CLI uses PIN-free access.
 
-Press P to pause, R to resume, S or Ctrl+C to Stop. Keep the console open while
-paused. Closing/terminating the process or deliberately sleeping/disconnecting
-the laptop ends availability; the Touch's lease provides cleanup if Stop cannot
-be acknowledged. During a session the app prevents automatic system idle sleep,
-allows the screen to sleep, and clears the request when it exits.
+The native window shows title, artist, album, prepared cover, confirmed Touch
+state and elapsed/total time. Unknown duration is labelled honestly. Progress
+comes from the Touch; it is never inferred from file transfer or a local timer.
+Pause changes to Resume only after confirmed paused status. A paused session
+stays open. Stop or window close waits for the owned session's terminal
+acknowledgement, then exits; minimization leaves playback running. Failures show
+an inline explanation after releasing file/listener, sleep request and instance
+ownership, so a new invocation can start while the error remains visible.
+
+Add `--console` before `--` for the original CLI: P pauses, R resumes, S or
+Ctrl+C stops. Console and GUI invocations share the same per-device owner.
+Deliberate sleep, lid actions, termination or network disconnection end file
+availability; the Touch's lease provides cleanup when Stop cannot be acknowledged.
+During a session the app prevents automatic system idle sleep, allows the screen
+to sleep, and clears the request when playback ends.
 
 The listener starts before Play submission and binds exclusively to the IPv4
 interface selected by the route to the device, on an available high port. Only
@@ -94,7 +105,8 @@ is milestone 5. No firewall settings are changed by this application.
   uses 64 KiB buffers. Four workers and eight queued connections are bounded;
   one audio body is allowed at a time, leaving workers for cover/HEAD.
   Header/read/write timeouts are three seconds; persistent connections close.
-* WinHTTP runs on the independent control thread (the console's main thread),
+* WinHTTP runs on a session worker independent of the native message loop
+  (or on the main thread in console mode),
   with no proxy, redirects, implicit authentication or persisted cookies. API
   responses are bounded to 8 KiB and each synchronous operation is timed out.
 * Status polling is once per second and heartbeat every five seconds during the
@@ -110,5 +122,11 @@ For host-only real-process replacement acceptance, run
 `python tools/test-repeated-launch.py` after building. This starts a fake Touch
 on the laptop's private IPv4 address; it does not contact the physical Touch.
 
-GUI/tray, Explorer verbs,
-firewall installation and release qualification are later milestones.
+For interactive host-only window acceptance, run `python tools/window-fixture.py`
+after building. Its fake Touch runs on the laptop, with stdin commands documented
+in that script. Use the real window controls; `complete`, `fail` and `offline`
+simulate terminal playback and unavailable control. An optional JSON output
+filename records session/command identities, executable hashes and listener probes.
+
+Explorer verbs, firewall installation and release qualification are next.
+Tray presentation is optional and has not been implemented.

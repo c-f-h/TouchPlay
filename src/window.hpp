@@ -1,0 +1,19 @@
+#pragma once
+#include "touchplay.hpp"
+
+namespace tp {
+// Owned by the message-loop thread; the session worker uses the synchronized API.
+class PlayerWindow {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+public:
+    explicit PlayerWindow(const std::string& device);
+    ~PlayerWindow();
+    void media(const Media&);
+    void status(const Json&);
+    void report(const std::string&);
+    bool cancelled() const;
+    std::string action();
+    int run(const std::function<int()>& worker);
+};
+}

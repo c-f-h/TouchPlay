@@ -150,6 +150,16 @@ int wmain(int argc, wchar_t** argv) {
         expect(run_session(f, Json::object(), o) == 0 && f.poll == 5 && f.beats >= 2, "lifecycle ended too soon");
         expect(reported.size() == 5, "state reports missing");
     });
+    test("presentation receives confirmed progress on unchanged paused polls and rejects stale identity", [] {
+        Fake f; f.states = {"paused", "paused", "completed"};
+        auto o = quick(); std::vector<Json> statuses;
+        o.status = [&](const Json& s) { statuses.push_back(s); };
+        expect(run_session(f, Json::object(), o) == 0 && statuses.size() == 3, "unchanged paused status not delivered");
+        expect(statuses[0].at("state") == "paused" && statuses[1].at("revision") > statuses[0].at("revision"), "confirmed status lost");
+        Fake stale; stale.stale = true; statuses.clear();
+        fails([&] { run_session(stale, Json::object(), o); }, "stale status accepted");
+        expect(statuses.empty(), "stale identity reached presentation");
+    });
     test("cancel after lost replacement response resolves successor before guarded Stop", [] {
         struct Lost : Transport {
             int creates = 0, stops = 0;

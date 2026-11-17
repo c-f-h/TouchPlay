@@ -139,6 +139,7 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
                 if (next_revision < revision) throw std::runtime_error("Regressed Touch revision");
                 revision = next_revision;
                 auto state = status.at("state").get<std::string>();
+                if (replacement.is_null()) options.status(status);
                 if (state != previous) { options.report(state); previous = state; }
                 last_good = Clock::now();
                 // Transfer completion is deliberately absent from this condition.
