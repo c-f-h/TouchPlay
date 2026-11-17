@@ -78,6 +78,7 @@ try {
         $key = $userRegistry.CreateSubKey($verb)
         try {
             $key.SetValue('', 'Play on Touch')
+            $key.SetValue('Icon', ('"{0}",0' -f $exe))
             $key.SetValue('NeverDefault', '')
             $key.SetValue('MultiSelectModel', 'Single')
             $commandKey = $key.CreateSubKey('command')

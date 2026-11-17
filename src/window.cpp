@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "resource.h"
 #include <commctrl.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -200,10 +201,16 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
     p.dpi = GetDpiForSystem();
     INITCOMMONCONTROLSEX controls{sizeof controls, ICC_PROGRESS_CLASS | ICC_BAR_CLASSES}; InitCommonControlsEx(&controls);
-    WNDCLASSW cls{}; cls.lpfnWndProc = Impl::proc; cls.hInstance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW cls{};
+    cls.cbSize = sizeof cls;
+    cls.lpfnWndProc = Impl::proc;
+    cls.hInstance = GetModuleHandleW(nullptr);
     cls.lpszClassName = L"TouchPlay.Player"; cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION); cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("Cannot register playback window");
+    cls.hIcon = LoadIconW(cls.hInstance, MAKEINTRESOURCEW(IDI_TOUCHPLAY));
+    cls.hIconSm = static_cast<HICON>(LoadImageW(cls.hInstance, MAKEINTRESOURCEW(IDI_TOUCHPLAY),
+        IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+    cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("Cannot register playback window");
     RECT bounds{0, 0, p.scale(580), p.scale(392)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRectExForDpi(&bounds, style, FALSE, 0, p.dpi);
