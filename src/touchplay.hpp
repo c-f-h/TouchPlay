@@ -69,6 +69,20 @@ struct SessionOptions {
     std::function<std::string()> action = [] { return std::string(); };
     std::function<void(const std::string&)> report = [](const std::string&) {};
     std::function<void(unsigned)> wait;
+    // Prepare a successor without dropping the current file/listener. Null means none.
+    std::function<Json()> replacement = [] { return Json(); };
+    std::function<void()> replacement_accepted = [] {};
+    std::function<void(const std::string&)> replacement_rejected = [](const std::string&) {};
+};
+class Instance {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+public:
+    Instance(const std::string& device, unsigned short port);
+    ~Instance();
+    bool primary() const;
+    void forward(const std::wstring& path);
+    std::wstring take();
 };
 // Retries retain create/command IDs. Only the accepted identity can be controlled.
 int run_session(Transport&, Json create, const SessionOptions& = {});

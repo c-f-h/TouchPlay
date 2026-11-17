@@ -76,15 +76,108 @@ static std::pair<UINT,UINT> dimensions(std::vector<char> bytes) {
     ComPtr<IWICBitmapDecoder> decoder; expect(SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder)),"cover not decodable");
     ComPtr<IWICBitmapFrameDecode> frame; decoder->GetFrame(0,&frame); UINT w=0,h=0; frame->GetSize(&w,&h); return {w,h};
 }
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 4 && std::wstring(argv[1]) == L"--forward-test") {
+        try { Instance child(utf8(argv[2]), 80); if (child.primary()) return 2; child.forward(argv[3]); return 0; }
+        catch (...) { return 3; }
+    }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     auto root = std::filesystem::temp_directory_path() / wide("TouchPlay-test-" + random_id()); std::filesystem::create_directories(root);
     int passed = 0, failed = 0;
     auto test = [&](const char* name, auto f) { try { f(); ++passed; std::cout << "PASS " << name << '\n'; } catch (const std::exception& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.what() << '\n'; } };
+    test("cross-process forwarding preserves Unicode and metacharacters, isolates devices and releases ownership", [] {
+        auto key = "test-" + random_id();
+        {
+            Instance owner(key, 80), other(key, 81), device(key + "-other", 80);
+            expect(owner.primary() && other.primary() && device.primary(), "device/port instances collided");
+            wchar_t executable[32768]; expect(GetModuleFileNameW(nullptr, executable, 32768) != 0, "missing test executable");
+            std::wstring file = L"C:\\Music with spaces\\Björk & 100% ^ (live) !.mp3";
+            auto command = L"\"" + std::wstring(executable) + L"\" --forward-test " + wide(key) + L" \"" + file + L"\"";
+            STARTUPINFOW startup{}; startup.cb = sizeof startup; PROCESS_INFORMATION process{};
+            expect(CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process), "cannot launch forwarding process");
+            auto result = WaitForSingleObject(process.hProcess, 10000); DWORD code = 99;
+            GetExitCodeProcess(process.hProcess, &code);
+            if (result != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 99);
+            CloseHandle(process.hThread); CloseHandle(process.hProcess);
+            expect(result == WAIT_OBJECT_0 && code == 0 && owner.take() == file && owner.take().empty(), "forwarded filename changed or duplicated");
+            expect(other.take().empty() && device.take().empty(), "forward crossed device boundary");
+            Instance client(key, 80); expect(!client.primary(), "second instance became owner");
+            fails([&] { client.forward(std::wstring(32768, L'x')); }, "oversized filename accepted");
+            for (int i = 0; i < 8; ++i) client.forward(L"queued.mp3");
+            fails([&] { client.forward(L"overflow.mp3"); }, "unbounded launch queue");
+        }
+        Instance restarted(key, 80); expect(restarted.primary(), "ownership survived shutdown");
+    });
+    test("replacement retains serving until acceptance and switches every control to successor", [] {
+        struct Replacement : Transport {
+            int creates = 0, polls = 0, commands = 0, releases = 0;
+            bool rejected = false;
+            Json payload;
+            Response request(const std::string& method, const std::string& path, const Json& body) override {
+                auto id = identity("playing", uint64_t(polls+2));
+                if (path.ends_with("capabilities")) return {200, {{"api_version",1},{"ready",true},{"boot_id","aabb"}}};
+                if (path == "/api/local-playback/sessions") {
+                    ++creates;
+                    if (creates == 1) return {202, identity()};
+                    expect(releases == 0, "old listener released before acceptance");
+                    if (creates == 2) return {422, {{"error","bad replacement"}}};
+                    if (creates == 3) { payload = body; throw std::runtime_error("lost accepted response"); }
+                    expect(payload == body, "replacement retry changed request");
+                    id["session_id"] = "aabb-2"; id["generation"] = uint64_t(2); id["revision"] = 1;
+                    return {202, id};
+                }
+                if (path.find("aabb-2") != std::string::npos) {
+                    expect(releases == 1, "new session used before listener switch");
+                    id["session_id"] = "aabb-2"; id["generation"] = uint64_t(2);
+                    if (method == "POST") { expect(body.at("generation") == 2, "old guard used on successor"); ++commands; }
+                    if (commands) id["state"] = "stopped";
+                } else if (method == "GET") {
+                    ++polls;
+                    if (creates >= 3) id["state"] = "preempted";
+                }
+                return {method == "GET" ? 200 : 202, id};
+            }
+        } f;
+        auto o = quick();
+        o.replacement = [&]() -> Json { return f.creates < 4 ? Json{{"track", "candidate"}} : Json(); };
+        o.replacement_rejected = [&](auto) { f.rejected = true; };
+        o.replacement_accepted = [&] { ++f.releases; };
+        o.action = [&] { return f.releases ? "stop" : ""; };
+        expect(run_session(f, Json::object(), o) == 0 && f.rejected && f.releases == 1 && f.creates == 4 && f.commands == 1, "safe replacement failed");
+    });
     test("lifecycle waits through buffering, playing and paused to decoder completion", [] {
         Fake f; auto o = quick(); std::vector<std::string> reported; o.report = [&](auto s) { reported.push_back(s); };
         expect(run_session(f, Json::object(), o) == 0 && f.poll == 5 && f.beats >= 2, "lifecycle ended too soon");
         expect(reported.size() == 5, "state reports missing");
+    });
+    test("cancel after lost replacement response resolves successor before guarded Stop", [] {
+        struct Lost : Transport {
+            int creates = 0, stops = 0;
+            Json payload;
+            Response request(const std::string& method, const std::string& path, const Json& body) override {
+                if (path.ends_with("capabilities")) return {200, {{"api_version",1},{"ready",true},{"boot_id","aabb"}}};
+                auto id = identity("playing", 3);
+                if (path == "/api/local-playback/sessions") {
+                    ++creates;
+                    if (creates == 1) return {202, id};
+                    if (creates == 2) { payload = body; throw std::runtime_error("lost response"); }
+                    expect(body == payload, "lost response retry changed payload");
+                }
+                if (creates >= 3) { id["session_id"] = "aabb-2"; id["generation"] = uint64_t(2); }
+                if (path.ends_with("commands")) {
+                    expect(path.find("aabb-2") != std::string::npos && body.at("generation") == 2 && body.at("action") == "stop", "cancel targeted old session");
+                    ++stops;
+                }
+                if (stops) id["state"] = "stopped";
+                else if (creates == 2) id["state"] = "preempted";
+                return {method == "GET" ? 200 : 202, id};
+            }
+        } f;
+        auto o = quick();
+        o.replacement = [] { return Json::object(); };
+        o.cancelled = [&] { return f.creates >= 2; };
+        o.action = []() -> std::string { throw std::runtime_error("old controls ran while replacement unresolved"); };
+        expect(run_session(f, Json::object(), o) == 0 && f.creates == 3 && f.stops == 1, "cancel did not resolve successor");
     });
     test("lost create acknowledgement retries exact request", [] { Fake f; f.lose_create = true; expect(run_session(f, {}, quick()) == 0 && f.creates == 2, "create retry failed"); });
     test("status loss stops owned session and exits with error", [] { Fake f; f.lose_status = true; expect(run_session(f, {}, quick()) == 1 && f.stops == 1, "loss did not stop"); });

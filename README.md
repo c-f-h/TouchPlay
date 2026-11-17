@@ -1,9 +1,10 @@
-# TouchPlay — milestone 3 native CLI
+# TouchPlay — native CLI and repeated-launch forwarding
 
 Windows x64 C++20 application serving one MP3/FLAC to a standalone Squeezebox
 Touch. The coordinated Base/Radio candidate is deployed, and this CLI now uses
-PIN-free access on the trusted private network. Hardware playback acceptance
-remains in progress.
+PIN-free access on the trusted private network. Milestone 4 MP3 hardware
+acceptance is complete. Milestone 5 single-instance/replacement work is
+host-tested; its hardware acceptance, GUI and Explorer integration remain.
 
 ## Build and test
 
@@ -35,6 +36,24 @@ After deploying the coordinated Base/Radio milestone 4 candidate:
 ```powershell
 ./out/TouchPlay.exe --device 10.0.0.2 -- 'C:\Music\Artist\Track.mp3'
 ```
+
+Run the same command with another filename to replace the current track. One
+owner runs per Windows user, device IPv4 address and control port (including
+across that user's desktop sessions). Further processes forward the absolute
+filename through a local named pipe and exit after it is queued. The owner
+reports validation errors in its console; a forwarding exit code of zero means
+queued, not confirmed playback. Unsupported/unreadable files leave the current
+track intact, including while paused. The old listener remains until the Touch
+accepts the replacement, then closes; controls use the new session identity.
+
+The pipe has a protected current-user-only DACL, rejects remote clients, bounds
+filenames to 32,767 UTF-16 code units and queues at most eight launches. Pipe
+operations and startup waits are bounded. If the owner is exiting, forwarding
+can fail; launch again after it exits. A lost replacement acknowledgement is
+retried with the same request ID while retaining both listeners. Cancel waits
+for that acknowledgement before stopping the successor. If it cannot be
+resolved within the recovery deadline, the app exits and the device lease
+provides cleanup. No background process remains after playback terminates.
 
 The default Base control port is 80; override with `--port <number>` if
 necessary. The local Touch deployment enables `SB_TRUSTED_LAN=1`: playback
@@ -87,5 +106,9 @@ is milestone 5. No firewall settings are changed by this application.
   device lease remains the fallback. Failed/preempted/expired sessions exit 1;
   completed or explicitly stopped sessions exit 0.
 
-GUI/tray, repeated-launch forwarding, Explorer verbs,
+For host-only real-process replacement acceptance, run
+`python tools/test-repeated-launch.py` after building. This starts a fake Touch
+on the laptop's private IPv4 address; it does not contact the physical Touch.
+
+GUI/tray, Explorer verbs,
 firewall installation and release qualification are later milestones.

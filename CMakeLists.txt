@@ -13,13 +13,13 @@ set(WITH_ZLIB OFF CACHE BOOL "" FORCE)
 set(ENABLE_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 set(utf8cpp_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.cache/utfcpp-4.0.6/source" CACHE PATH "" FORCE)
 add_subdirectory(.cache/taglib-2.1.1 EXCLUDE_FROM_ALL)
-add_library(touchplay_core src/media.cpp src/server.cpp src/control.cpp)
+add_library(touchplay_core src/media.cpp src/server.cpp src/control.cpp src/instance.cpp)
 target_include_directories(touchplay_core PUBLIC src .cache .cache/taglib-2.1.1/taglib .cache/taglib-2.1.1/taglib/toolkit)
 target_include_directories(touchplay_core PUBLIC
   .cache/taglib-2.1.1/taglib/mpeg .cache/taglib-2.1.1/taglib/mpeg/id3v1
   .cache/taglib-2.1.1/taglib/mpeg/id3v2 .cache/taglib-2.1.1/taglib/flac
   .cache/taglib-2.1.1/taglib/ogg "${CMAKE_BINARY_DIR}/.cache/taglib-2.1.1")
-target_link_libraries(touchplay_core PUBLIC tag winhttp windowscodecs ole32 bcrypt ws2_32)
+target_link_libraries(touchplay_core PUBLIC tag winhttp windowscodecs ole32 bcrypt ws2_32 advapi32)
 target_compile_definitions(touchplay_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 CPPHTTPLIB_THREAD_POOL_COUNT=4)
 target_compile_options(touchplay_core PRIVATE /W4 /utf-8 /EHsc)
 add_executable(TouchPlay src/main.cpp src/TouchPlay.manifest)

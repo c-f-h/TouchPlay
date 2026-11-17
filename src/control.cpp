@@ -77,11 +77,53 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
     uint64_t revision = 0;
     std::string previous;
     Json pending;
+    Json replacement;
+    Clock::time_point replacement_deadline{};
     try {
         for (;;) {
-            if (options.cancelled() && !stopping) { stopping = true; stop_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms); pending = stop; }
+            if (options.cancelled() && !stopping && replacement.is_null()) { stopping = true; stop_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms); pending = stop; }
+            if (!stopping) {
+                if (replacement.is_null()) {
+                    replacement = options.replacement();
+                    if (!replacement.is_null()) {
+                        replacement["request_id"] = random_id();
+                        replacement_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms);
+                    }
+                }
+                if (!replacement.is_null()) {
+                    Response response{};
+                    bool received = false;
+                    try { response = http.request("POST", "/api/local-playback/sessions", replacement); received = true; }
+                    catch (...) { /* Retry the same request while maintaining the old lease. */ }
+                    if (received && response.status >= 400 && response.status < 500) {
+                        options.replacement_rejected("Touch rejected replacement: HTTP " + std::to_string(response.status));
+                        replacement = nullptr;
+                    } else if (received && response.status == 202) {
+                        // Install the new identity before any further controls or status reads.
+                        auto next = response.body;
+                        auto next_sid = next.at("session_id").get<std::string>();
+                        if (!next.at("generation").is_number_unsigned() || !next.at("generation").get<uint64_t>() ||
+                            next_sid.empty() || next_sid.size() > 63 || next_sid.find_first_not_of("0123456789abcdef-") != std::string::npos)
+                            throw std::runtime_error("Unexpected replacement session identity");
+                        identity = std::move(next);
+                        path = "/api/local-playback/sessions/" + next_sid;
+                        guard = {{"boot_id", identity.at("boot_id")}, {"generation", identity.at("generation")}};
+                        stop = guard; stop["command_id"] = random_id(); stop["action"] = "stop";
+                        if (identity.at("boot_id") != cap.at("boot_id")) throw std::runtime_error("Touch restarted during replacement");
+                        pending = nullptr; revision = 0; previous.clear();
+                        heartbeat = last_good = Clock::now();
+                        replacement = nullptr;
+                        options.replacement_accepted();
+                    } else if (Clock::now() >= replacement_deadline) {
+                        throw std::runtime_error("Replacement acknowledgement unavailable; exiting, Touch lease will clean up");
+                    }
+                }
+            }
+            // Resolve an in-flight replacement before stopping: its acknowledgement
+            // may have been lost after the Touch already transferred ownership.
+            if (options.cancelled() && !stopping && replacement.is_null()) { stopping = true; stop_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms); pending = stop; }
             try {
-                if (pending.is_null() && !stopping) {
+                if (pending.is_null() && !stopping && replacement.is_null()) {
                     auto action = options.action();
                     if (action == "pause" || action == "play" || action == "stop") {
                         pending = guard; pending["command_id"] = random_id(); pending["action"] = action;
@@ -100,8 +142,10 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
                 if (state != previous) { options.report(state); previous = state; }
                 last_good = Clock::now();
                 // Transfer completion is deliberately absent from this condition.
-                if (terminal(state)) return (state == "completed" || state == "stopped") && !lost ? 0 : 1;
-                if (Clock::now() >= heartbeat && !stopping) {
+                // A lost replacement acknowledgement can make the old session appear
+                // preempted. Keep both listeners until its deduplicated retry resolves.
+                if (terminal(state) && replacement.is_null()) return (state == "completed" || state == "stopped") && !lost ? 0 : 1;
+                if (Clock::now() >= heartbeat && !stopping && !terminal(state)) {
                     auto renewed = require(http.request("POST", path + "/heartbeat", guard), 202);
                     if (!same(identity, renewed)) throw std::logic_error("Heartbeat identity changed");
                     heartbeat = Clock::now() + std::chrono::milliseconds(options.heartbeat_ms);
