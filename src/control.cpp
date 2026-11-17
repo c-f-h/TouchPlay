@@ -142,9 +142,10 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
             try {
                 if (pending.is_null() && !stopping && replacement.is_null()) {
                     auto action = options.action();
-                    auto target = options.seek_action();
+                    auto target = action.empty() ? options.seek_action() : std::optional<uint64_t>{};
                     if (seek_duration && action == "seek_back") target = position > 30000 ? position - 30000 : 0;
-                    if (seek_duration && action == "seek_forward") target = std::min(position + 30000,seek_duration - 1);
+                    if (seek_duration && action == "seek_forward")
+                        target = std::min(std::min(position, seek_duration) + 30000, seek_duration - 1);
                     if (target) {
                         if (seek_duration && seek_id.empty() && *target < seek_duration &&
                             (previous == "playing" || previous == "paused")) {
@@ -172,6 +173,8 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
                         } catch (const std::exception& e) {
                             options.volume_report(std::string("Touch volume: ") + e.what());
                         }
+                    } else if ((action == "pause" || action == "play") && !seek_id.empty()) {
+                        options.report("Wait for seek confirmation");
                     } else if (action == "pause" || action == "play" || action == "stop") {
                         pending = guard; pending["command_id"] = random_id(); pending["action"] = action;
                         if (action == "stop") { stopping = true; stop_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms); }
