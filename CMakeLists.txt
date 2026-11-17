@@ -13,7 +13,7 @@ set(WITH_ZLIB OFF CACHE BOOL "" FORCE)
 set(ENABLE_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 set(utf8cpp_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.cache/utfcpp-4.0.6/source" CACHE PATH "" FORCE)
 add_subdirectory(.cache/taglib-2.1.1 EXCLUDE_FROM_ALL)
-add_library(touchplay_core src/media.cpp src/server.cpp src/control.cpp src/instance.cpp)
+add_library(touchplay_core src/media.cpp src/flac_seek.cpp src/server.cpp src/control.cpp src/instance.cpp)
 target_include_directories(touchplay_core PUBLIC src .cache .cache/taglib-2.1.1/taglib .cache/taglib-2.1.1/taglib/toolkit)
 target_include_directories(touchplay_core PUBLIC
   .cache/taglib-2.1.1/taglib/mpeg .cache/taglib-2.1.1/taglib/mpeg/id3v1

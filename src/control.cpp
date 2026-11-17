@@ -1,5 +1,6 @@
 #include "touchplay.hpp"
 #include <winhttp.h>
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <set>
@@ -54,6 +55,15 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
     auto wait = options.wait ? options.wait : [](unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
     auto cap = require(http.request("GET", "/api/local-playback/capabilities"), 200);
     if (cap.at("api_version") != 1 || !cap.at("ready").get<bool>()) throw std::runtime_error("Touch playback API not ready");
+    auto controls = cap.value("controls", Json::array());
+    const bool can_seek = controls.is_array() && std::find(controls.begin(),controls.end(),"seek") != controls.end();
+    if (!can_seek && create.contains("seekable")) create.erase("seekable");
+    auto duration = [](const Json& request) {
+        if (!request.is_object() || !request.value("seekable",false)) return uint64_t(0);
+        return request.at("track").value("duration_ms",uint64_t(0));
+    };
+    uint64_t seek_duration = duration(create), position = 0;
+    options.seek_enabled(seek_duration != 0);
     if (!create.contains("request_id")) create["request_id"] = random_id();
     Json identity;
     // A lost create response is retried with the identical id and payload.
@@ -79,6 +89,8 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
     std::string remote_client;
     unsigned remote_sequence = 0;
     Json pending;
+    std::string seek_id;
+    Clock::time_point seek_deadline{};
     Json replacement;
     Clock::time_point replacement_deadline{};
     try {
@@ -88,6 +100,7 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
                 if (replacement.is_null()) {
                     replacement = options.replacement();
                     if (!replacement.is_null()) {
+                        if (!can_seek && replacement.contains("seekable")) replacement.erase("seekable");
                         replacement["request_id"] = random_id();
                         replacement_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms);
                     }
@@ -113,9 +126,11 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
                         stop = guard; stop["command_id"] = random_id(); stop["action"] = "stop";
                         if (identity.at("boot_id") != cap.at("boot_id")) throw std::runtime_error("Touch restarted during replacement");
                         pending = nullptr; revision = 0; previous.clear();
+                        seek_id.clear(); position = 0; seek_duration = duration(replacement);
                         heartbeat = last_good = Clock::now();
                         replacement = nullptr;
                         options.replacement_accepted();
+                        options.seek_enabled(seek_duration != 0);
                     } else if (Clock::now() >= replacement_deadline) {
                         throw std::runtime_error("Replacement acknowledgement unavailable; exiting, Touch lease will clean up");
                     }
@@ -127,6 +142,20 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
             try {
                 if (pending.is_null() && !stopping && replacement.is_null()) {
                     auto action = options.action();
+                    auto target = options.seek_action();
+                    if (seek_duration && action == "seek_back") target = position > 30000 ? position - 30000 : 0;
+                    if (seek_duration && action == "seek_forward") target = std::min(position + 30000,seek_duration - 1);
+                    if (target) {
+                        if (seek_duration && seek_id.empty() && *target < seek_duration &&
+                            (previous == "playing" || previous == "paused")) {
+                            seek_id = random_id();
+                            seek_deadline = Clock::now() + std::chrono::seconds(20);
+                            pending = guard;
+                            pending["action"] = "seek";
+                            pending["command_id"] = seek_id;
+                            pending["target_ms"] = *target;
+                        } else options.seek_finished("Seek unavailable");
+                    }
                     if (action == "volume_down" || action == "volume_up") {
                         // Relative volume steps are device-wide remote inputs. Renew
                         // the short lease on demand and send each step only once.
@@ -148,7 +177,22 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
                         if (action == "stop") { stopping = true; stop_deadline = Clock::now() + std::chrono::milliseconds(options.reconnect_ms); }
                     }
                 }
-                if (!pending.is_null()) { require(http.request("POST", path + "/commands", pending), 202); pending = nullptr; }
+                if (!pending.is_null() && pending["action"] == "seek") {
+                    std::optional<Response> response;
+                    try { response = http.request("POST", path + "/commands", pending); }
+                    catch (const std::exception&) {} // Confirm or retry the same command after a lost reply.
+                    if (response) {
+                        if (response->status == 202) pending = nullptr;
+                        else if (response->status >= 400 && response->status < 500) {
+                            options.seek_finished("Seek rejected");
+                            pending = nullptr;
+                            seek_id.clear();
+                        }
+                    }
+                } else if (!pending.is_null()) {
+                    require(http.request("POST", path + "/commands", pending), 202);
+                    pending = nullptr;
+                }
                 auto response = http.request("GET", path);
                 if (response.status == 404 || response.status == 409 || response.status == 401) { guarded_stop(); throw std::logic_error("Session no longer owned or available"); }
                 auto status = require(std::move(response), 200);
@@ -157,7 +201,21 @@ int run_session(Transport& http, Json create, const SessionOptions& options) {
                 if (next_revision < revision) throw std::runtime_error("Regressed Touch revision");
                 revision = next_revision;
                 auto state = status.at("state").get<std::string>();
+                position = status.value("position_ms",uint64_t(0));
                 if (replacement.is_null()) options.status(status);
+                if (!seek_id.empty() && status.value("seek_id",std::string()) == seek_id) {
+                    if (!pending.is_null() && pending["action"] == "seek") pending = nullptr;
+                    const auto result = status.value("seek_state",std::string());
+                    if (result == "applied" || result == "failed") {
+                        options.seek_finished(result == "applied" ? "" : "Seek failed");
+                        seek_id.clear();
+                    }
+                }
+                if (!seek_id.empty() && Clock::now() >= seek_deadline) {
+                    if (!pending.is_null() && pending["action"] == "seek") pending = nullptr;
+                    seek_id.clear();
+                    options.seek_finished("Seek confirmation timed out");
+                }
                 if (state != previous) { options.report(state); previous = state; }
                 last_good = Clock::now();
                 // Transfer completion is deliberately absent from this condition.

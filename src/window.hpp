@@ -13,6 +13,9 @@ public:
     void status(const Json&);
     void report(const std::string&);
     void volume_report(const std::string&);
+    void seek_enabled(bool);
+    void seek_finished(const std::string&);
+    std::optional<uint64_t> seek_action();
     bool cancelled() const;
     std::string action();
     void wait(unsigned ms);

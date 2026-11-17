@@ -90,7 +90,10 @@ The native window shows title, artist, album, prepared cover, confirmed Touch
 state and elapsed/total time. Unknown duration is labelled honestly. Progress
 comes from the Touch; it is never inferred from file transfer or a local timer.
 Pause changes to Resume only after confirmed paused status. A paused session
-stays open. **Volume −** and **Volume +** send one volume step to the Touch
+stays open. Drag the timeline or use its arrow keys to seek when the Touch and
+the selected MP3 or FLAC support it. The timeline previews the requested time
+and then displays the position confirmed by the Touch. Files without a verified
+seek index keep the progress bar. **Volume −** and **Volume +** send one volume step to the Touch
 through its existing Virtual Touch remote controls. The buttons work while
 playing or paused, and the Touch keeps its current volume when a track starts.
 Stop or window close waits for the owned session's terminal
@@ -99,7 +102,7 @@ an inline explanation after releasing file/listener, sleep request and instance
 ownership, so a new invocation can start while the error remains visible.
 
 Add `--console` before `--` for the CLI. P pauses, R resumes, S or Ctrl+C stops,
-and `-` and `+` adjust Touch volume. Console and GUI invocations share the same
+`[` and `]` seek 30 seconds backward and forward, and `-` and `+` adjust Touch volume. Console and GUI invocations share the same
 per-device owner.
 Deliberate sleep, lid actions, termination or network disconnection end file
 availability; the Touch's lease provides cleanup when Stop cannot be acknowledged.

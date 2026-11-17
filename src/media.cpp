@@ -6,7 +6,9 @@
 #include <stdexcept>
 #include <array>
 #include <algorithm>
+#include <chrono>
 #include "mpeg/mpegfile.h"
+#include "mpeg/mpegheader.h"
 #include "mpeg/id3v2/id3v2tag.h"
 #include "mpeg/id3v2/frames/attachedpictureframe.h"
 #include "flac/flacfile.h"
@@ -68,6 +70,9 @@ size_t File::read(uint64_t offset, char* data, size_t count) {
 // unbounded block or cause a duration scan proportional to the audio file size.
 class TagStream final : public TagLib::IOStream {
     std::shared_ptr<File> f_; TagLib::offset_t pos_ = 0; size_t budget_ = 32 * 1024 * 1024;
+    std::array<char, 65536> cache_{};
+    uint64_t cache_offset_ = 0;
+    size_t cached_ = 0;
 public:
     explicit TagStream(std::shared_ptr<File> f) : f_(std::move(f)) {}
     TagLib::FileName name() const override { return L"selected audio"; }
@@ -77,6 +82,16 @@ public:
         n = std::min<uint64_t>(n, f_->size - static_cast<uint64_t>(pos_));
         TagLib::ByteVector bytes(static_cast<unsigned int>(n), 0);
         size_t done = 0;
+        if (n && n <= 16) {
+            const auto offset = static_cast<uint64_t>(pos_);
+            if (offset < cache_offset_ || offset - cache_offset_ > cached_ ||
+                n > cached_ - (offset - cache_offset_)) {
+                cache_offset_ = offset;
+                cached_ = f_->read(offset, cache_.data(), cache_.size());
+            }
+            done = std::min(n, cached_ - (offset - cache_offset_));
+            std::copy_n(cache_.data() + (offset - cache_offset_), done, bytes.data());
+        }
         while (done < n) { auto got = f_->read(pos_ + done, bytes.data() + done, n - done); if (!got) break; done += got; }
         pos_ += static_cast<TagLib::offset_t>(done); bytes.resize(static_cast<unsigned int>(done)); return bytes;
     }
@@ -154,6 +169,38 @@ static std::string bounded_text(const TagLib::String& text) {
     for (char& c : s) if (static_cast<unsigned char>(c) < 32) c = ' ';
     return s;
 }
+
+static std::shared_ptr<const std::vector<Media::SeekPoint>> index_mp3(TagLib::MPEG::File& file, uint64_t duration_ms) {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(500);
+    const auto first = file.firstFrameOffset();
+    const auto last = file.lastFrameOffset();
+    if (first < 0 || last <= first) return {};
+    const auto rate = file.audioProperties()->sampleRate();
+    auto points = std::make_shared<std::vector<Media::SeekPoint>>();
+    uint64_t samples = 0;
+    for (auto offset = first; offset <= last;) {
+        if (Clock::now() >= deadline) return {};
+        TagLib::MPEG::Header frame(&file, offset, false);
+        if (!frame.isValid() || frame.layer() != 3 || frame.sampleRate() != rate ||
+            frame.frameLength() < 4 || frame.samplesPerFrame() <= 0)
+            return {};
+        auto time_ms = samples * 1000 / rate;
+        if (points->empty() || time_ms - points->back().time_ms >= 100)
+            points->push_back({time_ms, static_cast<uint64_t>(offset)});
+        if (offset == last) {
+            const auto duration = (samples + frame.samplesPerFrame()) * 1000 / rate;
+            if (frame.frameLength() > file.length() - offset ||
+                duration_ms > duration + 250 || duration > duration_ms + 250) return {};
+            return points;
+        }
+        if (frame.frameLength() > last - offset) return {};
+        offset += frame.frameLength();
+        samples += frame.samplesPerFrame();
+    }
+    return {};
+}
+
 Media open_media(const std::wstring& path) {
     Media m; m.file = std::make_shared<File>(path);
     auto ext = std::filesystem::path(path).extension().wstring(); for (auto& c : ext) c = towlower(c);
@@ -183,8 +230,15 @@ Media open_media(const std::wstring& path) {
                     if (picture && picture->type() == TagLib::ID3v2::AttachedPictureFrame::FrontCover) { data = picture->picture(); break; }
                 }
             }
+            if (m.duration_ms > 0) {
+                // Seek indexing is optional for playback and runs on the existing playback worker.
+                try { m.seek_points = index_mp3(*mp3, m.duration_ms); } catch (const std::exception&) {}
+            }
         } else if (auto flac = dynamic_cast<TagLib::FLAC::File*>(file.get())) {
             for (auto picture : flac->pictureList()) if (picture->type() == TagLib::FLAC::Picture::FrontCover) { data = picture->data(); break; }
+        }
+        if (m.format == "flac" && m.duration_ms > 0) {
+            try { index_flac(m); } catch (const std::exception&) {}
         }
         if (data.size() <= image_limit) embedded.assign(data.data(), data.data() + data.size());
     } catch (const std::exception& e) {

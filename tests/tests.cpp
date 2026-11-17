@@ -283,6 +283,74 @@ int wmain(int argc, wchar_t** argv) {
         { std::ofstream out(dir / "cover.png",std::ios::binary | std::ios::trunc); out << "broken"; }
         { auto media = open_media((dir / "untagged.mp3").wstring()); expect(dimensions(media.cover) == std::pair<UINT,UINT>{64,64},"generic fallback failed"); }
     });
+    test("MP3 seek responses use indexed frame starts and exact lengths", [&] {
+        auto source = std::filesystem::path(TOUCHPLAY_SOURCE) / ".cache/taglib-2.1.1/tests/data";
+        struct Clip { const char* name; size_t start, end; };
+        for (auto clip : {Clip{"lame_cbr.mp3", 416, 3968}, Clip{"lame_vbr.mp3", 2293, 4037}}) {
+            // TagLib's metadata fixtures end mid-frame and retain the original
+            // full-file Xing/Info duration. Playable test input uses complete frames.
+            std::ifstream input(source / clip.name, std::ios::binary);
+            input.seekg(clip.start);
+            std::string frames(clip.end - clip.start, '\0');
+            input.read(frames.data(), frames.size());
+            auto fixture = root / clip.name;
+            { std::ofstream out(fixture, std::ios::binary); out.write(frames.data(), frames.size()); }
+            auto media = open_media(fixture.wstring());
+            expect(media.seek_points && !media.seek_points->empty(), "MP3 seek index unavailable");
+            FileServer server(media, "127.0.0.1", "127.0.0.1");
+            auto url = server.audio_url();
+            auto route = url.substr(url.find('/', 7));
+            httplib::Client client("127.0.0.1", server.port());
+            auto full = client.Get(route);
+            auto zero = client.Get(route + "?seek_ms=0");
+            expect(full && zero && zero->status == 200 && zero->body == full->body &&
+                zero->get_header_value("X-TouchPlay-Start-Ms") == "0", "seek to zero differed from original");
+            auto target = media.duration_ms - 1;
+            auto suffix = client.Get(route + "?seek_ms=" + std::to_string(target));
+            expect(suffix && suffix->status == 200 && !suffix->body.empty(), "near-end seek failed");
+            auto start = suffix->get_header_value("X-TouchPlay-Start-Ms");
+            auto frame = std::find_if(media.seek_points->begin(), media.seek_points->end(),
+                [&](const Media::SeekPoint& point) { return std::to_string(point.time_ms) == start; });
+            expect(frame != media.seek_points->end() && frame->time_ms <= target &&
+                suffix->body == full->body.substr(frame->offset) &&
+                suffix->get_header_value("Content-Length") == std::to_string(suffix->body.size()),
+                "seek body did not match advertised frame");
+            auto end = client.Get(route + "?seek_ms=" + std::to_string(media.duration_ms));
+            expect(end && end->status == 400, "out of bounds seek accepted");
+            auto duplicate = client.Get(route + "?seek_ms=1&seek_ms=2");
+            expect(duplicate && duplicate->status == 404, "ambiguous seek target accepted");
+        }
+    });
+    test("FLAC seek responds with STREAMINFO and verified frames with or without seek table", [&] {
+        auto source = std::filesystem::path(TOUCHPLAY_SOURCE) / ".cache/taglib-2.1.1/tests/data";
+        auto original = source / "sinewave.flac";
+        std::ifstream input(original, std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(input)), {});
+        auto with_table = root / "with-seektable.flac";
+        // Insert a seek table containing the first 4096-sample frame.
+        std::array<char, 22> table{3, 0, 0, 18};
+        table[20] = 16;
+        bytes.insert(42, table.data(), table.size());
+        { std::ofstream out(with_table, std::ios::binary); out.write(bytes.data(), bytes.size()); }
+        for (auto file : {original, with_table}) {
+            auto media = open_media(file.wstring());
+            expect(media.seek_points && !media.seek_points->empty() && media.seek_header.size() == 42,
+                "FLAC seek index unavailable");
+            FileServer server(media, "127.0.0.1", "127.0.0.1");
+            auto url = server.audio_url();
+            auto route = url.substr(url.find('/', 7));
+            httplib::Client client("127.0.0.1", server.port());
+            auto full = client.Get(route);
+            auto seek = client.Get(route + "?seek_ms=" + std::to_string(media.duration_ms - 1));
+            expect(full && seek && seek->status == 200 && seek->body.starts_with("fLaC") &&
+                (static_cast<unsigned char>(seek->body[4]) == 0x80), "seek lacks a single STREAMINFO block");
+            auto position = seek->get_header_value("X-TouchPlay-Start-Ms");
+            auto frame = std::find_if(media.seek_points->begin(), media.seek_points->end(),
+                [&](const Media::SeekPoint& point) { return std::to_string(point.time_ms) == position; });
+            expect(frame != media.seek_points->end() && seek->body.substr(42) == full->body.substr(frame->offset),
+                "seek did not serve the selected FLAC frames unchanged");
+        }
+    });
     test("HTTP byte identity HEAD range suffix 416 token and peer restrictions", [&] {
         auto path = root / "audio.bin"; make_file(path, 2*1024*1024);
         Media media; media.file = std::make_shared<File>(path.wstring()); media.format = "mp3"; media.cover = prepare_cover({});
@@ -343,6 +411,83 @@ int wmain(int argc, wchar_t** argv) {
         closesocket(slow); media.file.reset();
         HANDLE writable = CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         expect(writable != INVALID_HANDLE_VALUE,"selected file handle leaked after shutdown"); CloseHandle(writable);
+    });
+    test("a seek interrupts a stalled audio response and serves the new suffix", [&] {
+        auto path = root / "stalled.bin";
+        constexpr size_t size = 32 * 1024 * 1024;
+        { std::ofstream out(path, std::ios::binary); out.seekp(size - 1); out.put(0); }
+        Media media;
+        media.file = std::make_shared<File>(path.wstring());
+        media.format = "mp3";
+        media.duration_ms = 2000;
+        media.seek_points = std::make_shared<const std::vector<Media::SeekPoint>>(
+            std::vector<Media::SeekPoint>{{0, 0}, {900, size - 4096}});
+        FileServer server(media, "127.0.0.1", "127.0.0.1");
+        auto url = server.audio_url();
+        auto route = url.substr(url.find('/', 7));
+        SOCKET slow = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        struct Close { SOCKET value; ~Close() { closesocket(value); } } close{slow};
+        sockaddr_in address{}; address.sin_family = AF_INET; address.sin_port = htons(static_cast<u_short>(server.port()));
+        InetPtonA(AF_INET, "127.0.0.1", &address.sin_addr);
+        expect(connect(slow, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0, "slow client failed");
+        auto request = "GET " + route + " HTTP/1.0\r\n\r\n";
+        send(slow, request.data(), static_cast<int>(request.size()), 0);
+        DWORD timeout = 2000;
+        setsockopt(slow, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
+        char bytes[65536];
+        expect(recv(slow, bytes, sizeof bytes, 0) > 0, "old transfer did not start");
+        httplib::Client client("127.0.0.1", server.port());
+        client.set_read_timeout(2);
+        auto busy = client.Get(route);
+        expect(busy && busy->status == 429, "ordinary request interrupted the transfer");
+        auto seek = client.Get(route + "?seek_ms=1100");
+        expect(seek && seek->status == 200 && seek->body.size() == 4096, "seek could not replace the stalled transfer");
+        size_t remaining = 0;
+        int received;
+        while ((received = recv(slow, bytes, sizeof bytes, 0)) > 0) remaining += received;
+        expect((received == 0 || WSAGetLastError() == WSAECONNRESET) && remaining < size / 2,
+            "old transfer was not cancelled");
+    });
+    test("seek uses a stable command ID after a lost reply and reports decoder confirmation", [] {
+        struct SeekTouch : Fake {
+            Json seek;
+            int attempts = 0;
+            Response request(const std::string& method, const std::string& path, const Json& body) override {
+                if (path.ends_with("capabilities")) {
+                    auto result = Fake::request(method, path, body);
+                    result.body["controls"] = Json::array({"seek"});
+                    return result;
+                }
+                if (path.ends_with("/commands") && body.at("action") == "seek") {
+                    if (++attempts == 1) {
+                        seek = body;
+                        throw std::runtime_error("lost seek request");
+                    }
+                    expect(body == seek, "seek retry changed the command ID or target");
+                    return {202, identity()};
+                }
+                auto result = Fake::request(method, path, body);
+                if (method == "GET" && attempts > 1) {
+                    result.body["seek_id"] = seek.at("command_id");
+                    result.body["seek_state"] = "applied";
+                    result.body["position_ms"] = 100;
+                }
+                return result;
+            }
+        } touch;
+        touch.states = {"playing", "playing", "playing", "completed"};
+        auto options = quick();
+        bool submitted = false, confirmed = false;
+        options.seek_enabled = [](bool enabled) { expect(enabled, "seek capability was ignored"); };
+        options.seek_action = [&]() -> std::optional<uint64_t> {
+            if (touch.poll != 1 || submitted) return {};
+            submitted = true;
+            return 250;
+        };
+        options.seek_finished = [&](const std::string& error) { expect(error.empty(), "seek failed"); confirmed = true; };
+        expect(run_session(touch, {{"seekable", true}, {"track", {{"duration_ms", 1000}}}}, options) == 0 &&
+            submitted && confirmed && touch.attempts == 2 && touch.stops == 0 &&
+            touch.seek.at("target_ms") == 250, "seek did not finish in the owning session");
     });
     test("WinHTTP PIN-free private-LAN fake Touch wire lifecycle", [] {
         httplib::Server fake; std::atomic<int> polls = 0;

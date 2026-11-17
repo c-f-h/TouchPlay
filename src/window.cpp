@@ -23,10 +23,14 @@ struct PlayerWindow::Impl {
     std::string command;
     std::vector<char> cover;
     uint64_t position = 0, duration = 0, cover_revision = 0, shown_cover = 0;
+    std::optional<uint64_t> seek_target;
+    std::optional<uint64_t> preview;
+    std::chrono::steady_clock::time_point submit_after{};
+    bool seekable = false, seeking = false, dragging = false;
     bool paused = false, controllable = false, done = false, wake_pending = false;
     int result = 1;
     HWND window = nullptr, heading = nullptr, artist_label = nullptr, album_label = nullptr,
-         state_label = nullptr, time_label = nullptr, progress = nullptr, pause = nullptr,
+         state_label = nullptr, time_label = nullptr, progress = nullptr, timeline = nullptr, pause = nullptr,
          stop = nullptr, volume_down = nullptr, volume_up = nullptr, note = nullptr, artwork = nullptr;
     HFONT font = nullptr, title_font = nullptr;
     HBITMAP bitmap = nullptr;
@@ -52,13 +56,26 @@ struct PlayerWindow::Impl {
         }
         if (msg == WM_COMMAND && (LOWORD(w) == 101 || LOWORD(w) == 103 || LOWORD(w) == 104)) {
             std::lock_guard lock(self->mutex);
-            if (self->controllable && !self->closing && !self->done && self->command.empty()) {
+            if (self->controllable && !self->closing && !self->done && self->command.empty() &&
+                !(LOWORD(w) == 101 && self->seeking)) {
                 switch (LOWORD(w)) {
                     case 101: self->command = self->paused ? "play" : "pause"; break;
                     case 103: self->command = "volume_down"; break;
                     case 104: self->command = "volume_up"; break;
                 }
                 self->wake_worker();
+            }
+            return 0;
+        }
+        if (msg == WM_HSCROLL && reinterpret_cast<HWND>(l) == self->timeline) {
+            std::lock_guard lock(self->mutex);
+            if (self->seekable && self->controllable && !self->seeking && !self->closing && !self->done) {
+                auto value = static_cast<uint64_t>(SendMessageW(self->timeline, TBM_GETPOS, 0, 0));
+                self->preview = std::min(value, self->duration - 1);
+                const auto event = LOWORD(w);
+                self->dragging = event == TB_THUMBTRACK;
+                const bool release = event == TB_THUMBPOSITION;
+                self->submit_after = std::chrono::steady_clock::now() + std::chrono::milliseconds(release ? 0 : 250);
             }
             return 0;
         }
@@ -116,13 +133,26 @@ struct PlayerWindow::Impl {
         std::lock_guard lock(mutex);
         if (cover_revision != shown_cover) { decode_cover(); shown_cover = cover_revision; }
         SetWindowTextW(heading, title.c_str()); SetWindowTextW(artist_label, artist.c_str()); SetWindowTextW(album_label, album.c_str());
-        SetWindowTextW(state_label, closing && !done ? L"Stopping… Waiting for the Touch" : state.c_str());
-        auto times = time_text(position) + L" / " + (duration ? time_text(duration) : L"duration unknown");
+        if (preview && !seeking && !dragging && !closing && controllable &&
+            std::chrono::steady_clock::now() >= submit_after) {
+            seek_target = preview;
+            seeking = true;
+            wake_worker();
+        }
+        SetWindowTextW(state_label, closing && !done ? L"Stopping… Waiting for the Touch" : seeking && !done ? L"Seeking…" : state.c_str());
+        auto times = time_text(preview.value_or(position)) + L" / " + (duration ? time_text(duration) : L"duration unknown");
         SetWindowTextW(time_label, times.c_str());
         SendMessageW(progress, PBM_SETPOS, duration ? static_cast<WPARAM>(std::min(1.0, static_cast<double>(position) / duration) * 1000) : 0, 0);
+        ShowWindow(progress, seekable ? SW_HIDE : SW_SHOWNA);
+        ShowWindow(timeline, seekable ? SW_SHOWNA : SW_HIDE);
+        if (seekable && !preview) {
+            SendMessageW(timeline, TBM_SETRANGEMAX, FALSE, static_cast<LPARAM>(duration - 1));
+            SendMessageW(timeline, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::min(position, duration - 1)));
+        }
         SetWindowTextW(pause, paused ? L"Resume" : L"Pause");
         bool controls_enabled = controllable && !closing && !done && command.empty();
-        EnableWindow(pause, controls_enabled);
+        EnableWindow(timeline, seekable && controls_enabled && !seeking);
+        EnableWindow(pause, controls_enabled && !seeking);
         EnableWindow(volume_down, controls_enabled);
         EnableWindow(volume_up, controls_enabled);
         EnableWindow(stop, !closing || done);
@@ -146,7 +176,7 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     auto& p = *impl_;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
     p.dpi = GetDpiForSystem();
-    INITCOMMONCONTROLSEX controls{sizeof controls, ICC_PROGRESS_CLASS}; InitCommonControlsEx(&controls);
+    INITCOMMONCONTROLSEX controls{sizeof controls, ICC_PROGRESS_CLASS | ICC_BAR_CLASSES}; InitCommonControlsEx(&controls);
     WNDCLASSW cls{}; cls.lpfnWndProc = Impl::proc; cls.hInstance = GetModuleHandleW(nullptr);
     cls.lpszClassName = L"TouchPlay.Player"; cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION); cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
@@ -167,6 +197,10 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     p.state_label = p.child(L"STATIC", L"Connecting…", SS_LEFT | SS_NOPREFIX, 216, 158, 340, 45);
     p.progress = p.child(PROGRESS_CLASSW, L"", 0, 24, 210, 532, 8);
     SendMessageW(p.progress, PBM_SETRANGE32, 0, 1000);
+    p.timeline = p.child(TRACKBAR_CLASSW, L"Playback position", WS_TABSTOP | TBS_NOTICKS, 20, 203, 540, 24);
+    SendMessageW(p.timeline, TBM_SETLINESIZE, 0, 1000);
+    SendMessageW(p.timeline, TBM_SETPAGESIZE, 0, 10000);
+    ShowWindow(p.timeline, SW_HIDE);
     p.time_label = p.child(L"STATIC", L"0:00 / duration unknown", SS_LEFT, 24, 228, 300, 24);
     p.pause = p.child(L"BUTTON", L"Pause", WS_TABSTOP | BS_PUSHBUTTON, 352, 228, 96, 32, 101);
     p.stop = p.child(L"BUTTON", L"Stop", WS_TABSTOP | BS_PUSHBUTTON, 460, 228, 96, 32, 102);
@@ -185,6 +219,9 @@ void PlayerWindow::media(const Media& m) {
     impl_->cover = m.cover; ++impl_->cover_revision;
     impl_->duration = m.duration_ms; impl_->position = 0; impl_->state = L"Connecting…";
     impl_->paused = impl_->controllable = false; impl_->command.clear(); impl_->notice.clear();
+    impl_->seekable = impl_->seeking = impl_->dragging = false;
+    impl_->seek_target.reset();
+    impl_->preview.reset();
     impl_->volume_notice.clear();
 }
 void PlayerWindow::status(const Json& s) {
@@ -199,6 +236,17 @@ void PlayerWindow::status(const Json& s) {
 }
 void PlayerWindow::report(const std::string& text) { std::lock_guard lock(impl_->mutex); impl_->notice = wide(text); }
 void PlayerWindow::volume_report(const std::string& text) { std::lock_guard lock(impl_->mutex); impl_->volume_notice = wide(text); }
+void PlayerWindow::seek_enabled(bool enabled) { std::lock_guard lock(impl_->mutex); impl_->seekable = enabled && impl_->duration != 0; }
+void PlayerWindow::seek_finished(const std::string& error) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->preview.reset();
+    impl_->seeking = false;
+    impl_->notice = wide(error);
+}
+std::optional<uint64_t> PlayerWindow::seek_action() {
+    std::lock_guard lock(impl_->mutex);
+    return std::exchange(impl_->seek_target, std::nullopt);
+}
 bool PlayerWindow::cancelled() const { return impl_->closing; }
 std::string PlayerWindow::action() { std::lock_guard lock(impl_->mutex); return std::exchange(impl_->command, {}); }
 void PlayerWindow::wait(unsigned ms) {

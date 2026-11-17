@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,11 +32,15 @@ public:
     size_t read(uint64_t offset, char* data, size_t count);
 };
 struct Media {
+    struct SeekPoint { uint64_t time_ms, offset; };
     std::shared_ptr<File> file;
     std::string format, title, artist, album;
     uint64_t duration_ms = 0;
     std::vector<char> cover;
+    std::shared_ptr<const std::vector<SeekPoint>> seek_points;
+    std::vector<char> seek_header;
 };
+void index_flac(Media&);
 Media open_media(const std::wstring& path);
 std::vector<char> prepare_cover(const std::vector<char>& encoded);
 
@@ -67,6 +72,9 @@ struct SessionOptions {
     unsigned poll_ms = 1000, heartbeat_ms = 5000, reconnect_ms = 12000;
     std::function<bool()> cancelled = [] { return false; };
     std::function<std::string()> action = [] { return std::string(); };
+    std::function<std::optional<uint64_t>()> seek_action = [] { return std::nullopt; };
+    std::function<void(bool)> seek_enabled = [](bool) {};
+    std::function<void(const std::string&)> seek_finished = [](const std::string&) {};
     std::function<void(const std::string&)> report = [](const std::string&) {};
     std::function<void(const std::string&)> volume_report = [](const std::string&) {};
     // Confirmed, identity/revision-checked status, including unchanged paused polls.

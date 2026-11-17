@@ -74,6 +74,7 @@ int wmain(int argc, wchar_t** argv) {
             tp::Json track = {{"title", media.title}, {"artist", media.artist}, {"album", media.album}, {"artwork_url", server->cover_url()}};
             if (media.duration_ms) track["duration_ms"] = media.duration_ms;
             tp::Json create = {{"api_version", 1}, {"format", media.format}, {"audio_url", server->audio_url()}, {"track", track}};
+            if (media.seek_points && media.duration_ms <= INT32_MAX) create["seekable"] = true;
             candidate_media = std::move(media);
             candidate = std::move(server);
             return create;
@@ -85,7 +86,7 @@ int wmain(int argc, wchar_t** argv) {
         if (console) SetConsoleCtrlHandler(interrupt, TRUE);
         if (!SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)) throw std::runtime_error("Cannot request active-session sleep prevention");
         struct Sleep { ~Sleep() { SetThreadExecutionState(ES_CONTINUOUS); SetConsoleCtrlHandler(interrupt, FALSE); } } sleep;
-        if (console) std::cerr << candidate_media.title << "\nControls: P pause, R resume, S stop, +/- Touch volume, Ctrl+C stop.\n";
+        if (console) std::cerr << candidate_media.title << "\nControls: P pause, R resume, S stop, [/] seek 30 seconds, +/- Touch volume, Ctrl+C stop.\n";
         tp::SessionOptions options;
         options.replacement = [&]() -> tp::Json {
             auto next = instance->take();
@@ -107,6 +108,12 @@ int wmain(int argc, wchar_t** argv) {
             else if (!error.empty()) report(error);
         };
         options.status = [&](const tp::Json& status) { if (window) window->status(status); };
+        options.seek_action = [&]() -> std::optional<uint64_t> { return window ? window->seek_action() : std::nullopt; };
+        options.seek_enabled = [&](bool enabled) { if (window) window->seek_enabled(enabled); };
+        options.seek_finished = [&](const std::string& error) {
+            if (window) window->seek_finished(error);
+            else report(error.empty() ? "Seek confirmed" : error);
+        };
         if (window) options.wait = [&](unsigned ms) { window->wait(ms); };
         options.action = [&] {
             if (window) return window->action();
@@ -115,6 +122,8 @@ int wmain(int argc, wchar_t** argv) {
                     case 'p': case 'P': return std::string("pause");
                     case 'r': case 'R': return std::string("play");
                     case 's': case 'S': return std::string("stop");
+                    case '[': return std::string("seek_back");
+                    case ']': return std::string("seek_forward");
                     case '-': return std::string("volume_down");
                     case '+': return std::string("volume_up");
                 }
