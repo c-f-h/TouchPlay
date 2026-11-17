@@ -13,6 +13,7 @@ if (!$SkipTests) {
 $out = Join-Path $root 'out'
 New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item (Join-Path $root 'build/Release/TouchPlay.exe') $out
+Copy-Item (Join-Path $PSScriptRoot 'setup.ps1') $out
 Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') $out
 Copy-Item (Join-Path $root 'licenses') $out -Recurse -Force
 Get-FileHash (Join-Path $out 'TouchPlay.exe') -Algorithm SHA256

@@ -4,8 +4,8 @@ Windows x64 C++20 application serving one MP3/FLAC to a standalone Squeezebox
 Touch. The coordinated Base/Radio candidate is deployed, and this application uses
 PIN-free access on the trusted private network. Milestone 4 MP3 hardware
 acceptance is complete. Milestone 5 single-instance/replacement work is
-host-tested. The native playback window is implemented and host-qualified;
-physical acceptance and Explorer/firewall integration remain.
+host-tested. The native playback window is implemented and host-qualified.
+Physical acceptance of the Windows integration is pending.
 
 ## Build and test
 
@@ -29,6 +29,29 @@ services and a developer runtime are not required for playback. A separate
 clean-machine run has not been performed. Builds are reproducible from pinned
 inputs; byte-identical output across machines/toolchains is not promised.
 Third-party notices and licenses accompany the executable in `out/`.
+
+## Install Play on Touch
+
+Keep the contents of `out/` together in the local folder you want to use.
+Setup registers the executable in that folder. In Windows PowerShell opened as
+administrator under the same Windows account you use for Explorer, run:
+
+```powershell
+.\setup.ps1 Install -Device 10.0.0.2
+```
+
+Right-click an MP3 or FLAC and choose **Play on Touch**. In Windows 11, open
+**Show more options** first. Your default player stays in place. Playback runs
+as your normal user. The setup rule allows inbound TCP on high ports only for
+this copy of TouchPlay, from the selected Touch, on the Private network profile.
+If the Touch uses a nonstandard control port, pass `-Port` to setup. To change
+the target or move the executable, rerun setup from the desired folder.
+
+Run `.\setup.ps1 Uninstall` from an administrator Windows PowerShell under the
+same account to remove the two menu entries and that account's firewall rule.
+You can then delete the package folder. TouchPlay stores no device credentials.
+For environments that manage the firewall separately, `-ExplorerOnly` manages
+the two menu entries from a regular PowerShell without changing firewall policy.
 
 ## Development playback
 
@@ -81,9 +104,8 @@ to sleep, and clears the request when playback ends.
 
 The listener starts before Play submission and binds exclusively to the IPv4
 interface selected by the route to the device, on an available high port. Only
-the device IP and the two random token paths can retrieve data. Windows Firewall
-may require permission on the private LAN; automatic firewall/menu installation
-is milestone 5. No firewall settings are changed by this application.
+the device IP and the two random token paths can retrieve data. Use setup to
+grant Windows Firewall permission on the Private network profile.
 
 ## Contract and limits
 
@@ -128,5 +150,9 @@ in that script. Use the real window controls; `complete`, `fail` and `offline`
 simulate terminal playback and unavailable control. An optional JSON output
 filename records session/command identities, executable hashes and listener probes.
 
-Explorer verbs, firewall installation and release qualification are next.
+To validate the registered verbs without contacting the Touch, run
+`powershell.exe -NoProfile -File tools/test-explorer-setup.ps1` in an account
+without an existing TouchPlay registration. The test exercises both verbs via
+the Windows shell and checks the complete argument list and removal.
+
 Tray presentation is optional and has not been implemented.
