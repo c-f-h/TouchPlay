@@ -120,12 +120,15 @@ void index_flac(Media& media) {
     if (crc != 0 || samples != total || points->empty()) return;
 
     // Send STREAMINFO before the selected frames. The full-file sample count
-    // and MD5 do not describe this suffix.
-    info[4] = 0x80;
+    // and MD5 do not describe this suffix. A metadata padding block keeps even
+    // highly compressed tails above the Touch's decoder input threshold.
+    info[4] = 0;
     info[21] &= 0xf0;
     std::fill(info.begin() + 22, info.end(), Byte{0});
     auto header = reinterpret_cast<const char*>(info.data());
     media.seek_header.assign(header, header + info.size());
+    media.seek_header.insert(media.seek_header.end(), {static_cast<char>(0x81), 0, 16, 0});
+    media.seek_header.resize(media.seek_header.size() + 4096, 0);
     media.seek_points = std::move(points);
 }
 }

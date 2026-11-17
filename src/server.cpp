@@ -195,8 +195,9 @@ struct FileServer::Impl {
                 if (!media.seek_points || media.seek_points->empty() || *target >= media.duration_ms) { res.status = 400; return; }
                 uint64_t start_ms = 0;
                 if (*target > 0) {
-                    // Start a few frames early to give the MP3 decoder reservoir data.
-                    const uint64_t preroll_ms = media.format == "mp3" ? 125 : 0;
+                    // Leave audio for startup even at the end of the track.
+                    // MP3 also needs earlier frames for its bit reservoir.
+                    const uint64_t preroll_ms = media.format == "mp3" ? 125 : 100;
                     const auto before = *target > preroll_ms ? *target - preroll_ms : 0;
                     const auto& points = *media.seek_points;
                     auto after = std::upper_bound(points.begin(), points.end(), before,

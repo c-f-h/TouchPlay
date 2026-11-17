@@ -334,7 +334,7 @@ int wmain(int argc, wchar_t** argv) {
         { std::ofstream out(with_table, std::ios::binary); out.write(bytes.data(), bytes.size()); }
         for (auto file : {original, with_table}) {
             auto media = open_media(file.wstring());
-            expect(media.seek_points && !media.seek_points->empty() && media.seek_header.size() == 42,
+            expect(media.seek_points && !media.seek_points->empty() && media.seek_header.size() == 42 + 4 + 4096,
                 "FLAC seek index unavailable");
             FileServer server(media, "127.0.0.1", "127.0.0.1");
             auto url = server.audio_url();
@@ -343,11 +343,13 @@ int wmain(int argc, wchar_t** argv) {
             auto full = client.Get(route);
             auto seek = client.Get(route + "?seek_ms=" + std::to_string(media.duration_ms - 1));
             expect(full && seek && seek->status == 200 && seek->body.starts_with("fLaC") &&
-                (static_cast<unsigned char>(seek->body[4]) == 0x80), "seek lacks a single STREAMINFO block");
+                seek->body[4] == 0 && static_cast<unsigned char>(seek->body[42]) == 0x81,
+                "seek lacks STREAMINFO or startup padding");
             auto position = seek->get_header_value("X-TouchPlay-Start-Ms");
             auto frame = std::find_if(media.seek_points->begin(), media.seek_points->end(),
                 [&](const Media::SeekPoint& point) { return std::to_string(point.time_ms) == position; });
-            expect(frame != media.seek_points->end() && seek->body.substr(42) == full->body.substr(frame->offset),
+            expect(frame != media.seek_points->end() &&
+                seek->body.substr(media.seek_header.size()) == full->body.substr(frame->offset),
                 "seek did not serve the selected FLAC frames unchanged");
         }
     });
