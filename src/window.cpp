@@ -16,12 +16,12 @@ namespace tp {
 using Microsoft::WRL::ComPtr;
 namespace {
 constexpr int client_width = 406, client_height = 165, padding = 14, cover_size = 60;
+constexpr int timeline_top = 84;
 constexpr int pause_id = 101, stop_id = 102, quieter_id = 103, louder_id = 104;
 constexpr int jump_back_id = 105, jump_forward_id = 106;
 constexpr uint64_t jump_ms = 10000;
 constexpr DWORD window_style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 constexpr wchar_t unknown_duration[] = L"Duration unknown";
-constexpr wchar_t receiver_suffix[] = L" — Squeezebox Touch";
 
 std::wstring time_text(uint64_t ms) {
     const auto seconds = ms / 1000;
@@ -94,7 +94,7 @@ struct PlayerWindow::Impl {
          elapsed = nullptr, total = nullptr, progress = nullptr,
          timeline = nullptr, pause = nullptr, stop = nullptr, volume_down = nullptr, volume_up = nullptr,
          jump_back = nullptr, jump_forward = nullptr, note = nullptr, artwork = nullptr, tooltip = nullptr,
-         volume_icon = nullptr;
+         cast_icon = nullptr, volume_icon = nullptr;
     HFONT font = nullptr, title_font = nullptr;
     HBITMAP bitmap = nullptr;
     HBRUSH background = nullptr;
@@ -105,6 +105,7 @@ struct PlayerWindow::Impl {
     int progress_value = 0, diagnostics_height = 0;
     bool shown_seekable = false, shown_paused = false, shown_done = false;
     std::wstring shown_details, tooltip_text;
+    std::wstring shown_state = state;
     std::wstring shown_elapsed = L"0:00", shown_total = unknown_duration;
 
     int scale(int n) const { return MulDiv(n, dpi, USER_DEFAULT_SCREEN_DPI); }
@@ -318,9 +319,9 @@ struct PlayerWindow::Impl {
         constexpr int text_x = padding + cover_size + 11;
         constexpr int text_width = client_width - padding - text_x;
         place(artwork, padding, padding, cover_size, cover_size);
-        place(heading, text_x, padding, text_width, 23);
-        place(metadata, text_x, 38, text_width, 18);
-        place(state_label, text_x, 56, text_width, 18);
+        place(heading, text_x, 22, text_width, 23);
+        place(metadata, text_x, 46, text_width, 18);
+        layout_status();
         constexpr int transport_width = 44, button_gap = 4, group_gap = 8;
         constexpr int stop_x = padding + transport_width + button_gap;
         constexpr int jump_x = stop_x + transport_width + group_gap;
@@ -333,6 +334,20 @@ struct PlayerWindow::Impl {
         place(volume_up, 359, 116, 33, 34);
         layout_progress();
         place(note, padding, client_height, client_width - 2 * padding, 20);
+    }
+
+    void layout_status() {
+        const auto dc = GetDC(window);
+        const auto old = SelectObject(dc, font);
+        SIZE size{};
+        GetTextExtentPoint32W(dc, shown_state.c_str(), static_cast<int>(shown_state.size()), &size);
+        SelectObject(dc, old);
+        ReleaseDC(window, dc);
+
+        const int width = std::min(180, MulDiv(size.cx, USER_DEFAULT_SCREEN_DPI, dpi) + 2);
+        const int text_x = client_width - padding - width;
+        place(state_label, text_x, timeline_top - 16, width, 16);
+        place(cast_icon, text_x - 18, timeline_top - 15, 14, 14);
     }
 
     void layout_progress() {
@@ -354,7 +369,7 @@ struct PlayerWindow::Impl {
         const int start = padding + left + 7, end = client_width - padding - right - 7;
         place(progress, start, 93, end - start, 5);
         // The trackbar needs space around its channel for the native click and drag target.
-        place(timeline, start - 7, 84, end - start + 14, 23);
+        place(timeline, start - 7, timeline_top, end - start + 14, 23);
     }
 
     void size_diagnostics() {
@@ -485,22 +500,29 @@ struct PlayerWindow::Impl {
             }
             RestoreDC(item.hDC, old);
             DeleteObject(region);
-        } else if (item.hwndItem == volume_icon) {
-            draw_speaker(item.hDC);
+        } else if (item.hwndItem == cast_icon || item.hwndItem == volume_icon) {
+            draw_icon(item.hDC, item.hwndItem == cast_icon);
         }
     }
 
-    void draw_speaker(HDC dc) const {
+    void draw_icon(HDC dc, bool cast) const {
         using namespace Gdiplus;
         Graphics graphics(dc);
         graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-        const auto factor = static_cast<REAL>(dpi) / USER_DEFAULT_SCREEN_DPI;
+        const auto factor = (cast ? 0.875f : 1.0f) * dpi / USER_DEFAULT_SCREEN_DPI;
         graphics.ScaleTransform(factor, factor);
         Pen pen(color(palette.muted), 1.25f);
-        Point speaker[]{{1, 6}, {4, 6}, {8, 2}, {8, 14}, {4, 10}, {1, 10}};
-        graphics.DrawPolygon(&pen, speaker, ARRAYSIZE(speaker));
-        graphics.DrawArc(&pen, 6, 5, 6, 6, -55, 110);
-        graphics.DrawArc(&pen, 5, 2, 12, 12, -55, 110);
+        if (cast) {
+            Point screen[]{{1, 6}, {1, 2}, {14, 2}, {14, 13}, {8, 13}};
+            graphics.DrawLines(&pen, screen, ARRAYSIZE(screen));
+            graphics.DrawArc(&pen, -5, 7, 12, 12, 270, 90);
+            graphics.DrawArc(&pen, -2, 10, 6, 6, 270, 90);
+        } else {
+            Point speaker[]{{1, 6}, {4, 6}, {8, 2}, {8, 14}, {4, 10}, {1, 10}};
+            graphics.DrawPolygon(&pen, speaker, ARRAYSIZE(speaker));
+            graphics.DrawArc(&pen, 6, 5, 6, 6, -55, 110);
+            graphics.DrawArc(&pen, 5, 2, 12, 12, -55, 110);
+        }
     }
 
     void draw_button(const DRAWITEMSTRUCT& item) const {
@@ -624,7 +646,11 @@ struct PlayerWindow::Impl {
             submit_seek(*preview);
         const auto* playback_state = !done && (closing || recovering) ? L"Stopping…"
                                    : !done && seeking ? L"Seeking…" : state.c_str();
-        set_text(state_label, std::wstring(playback_state) + receiver_suffix);
+        if (shown_state != playback_state) {
+            shown_state = playback_state;
+            layout_status();
+            SetWindowTextW(state_label, shown_state.c_str());
+        }
         const auto next_elapsed = time_text(preview.value_or(position));
         const auto next_total = duration ? time_text(duration) : unknown_duration;
         if (next_elapsed != shown_elapsed || next_total != shown_total) {
@@ -730,8 +756,8 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     p.artwork = p.child(L"STATIC", L"Cover art", WS_VISIBLE | SS_OWNERDRAW);
     p.heading = p.child(L"STATIC", p.title.c_str(), label | SS_NOTIFY);
     p.metadata = p.child(L"STATIC", L"", label | SS_NOTIFY);
-    const auto initial_state = p.state + receiver_suffix;
-    p.state_label = p.child(L"STATIC", initial_state.c_str(), label);
+    p.cast_icon = p.child(L"STATIC", L"", WS_VISIBLE | SS_OWNERDRAW);
+    p.state_label = p.child(L"STATIC", p.shown_state.c_str(), label | SS_RIGHT);
     p.elapsed = p.child(L"STATIC", p.shown_elapsed.c_str(), label);
     p.total = p.child(L"STATIC", p.shown_total.c_str(), label | SS_RIGHT);
     p.progress = p.child(L"STATIC", L"Playback progress", WS_VISIBLE | SS_OWNERDRAW);
