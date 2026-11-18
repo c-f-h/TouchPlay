@@ -23,7 +23,7 @@ target_link_libraries(touchplay_core PUBLIC tag winhttp windowscodecs ole32 bcry
 target_compile_definitions(touchplay_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 CPPHTTPLIB_THREAD_POOL_COUNT=4)
 target_compile_options(touchplay_core PRIVATE /W4 /utf-8 /EHsc)
 add_executable(TouchPlay WIN32 src/main.cpp src/window.cpp src/TouchPlay.manifest src/TouchPlay.rc)
-target_link_libraries(TouchPlay PRIVATE touchplay_core user32 gdi32 comctl32)
+target_link_libraries(TouchPlay PRIVATE touchplay_core user32 gdi32 comctl32 dwmapi gdiplus)
 target_link_options(TouchPlay PRIVATE /ENTRY:wmainCRTStartup)
 target_compile_options(TouchPlay PRIVATE /W4 /utf-8 /EHsc)
 enable_testing()

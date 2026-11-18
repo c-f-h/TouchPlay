@@ -86,21 +86,23 @@ IPv4 network. TouchPlay starts the session immediately when launched and never
 calls the pairing endpoint or saves credentials. A Base deployment with paired
 access enabled instead requires a different client; this CLI uses PIN-free access.
 
-The native window shows title, artist, album, prepared cover, confirmed Touch
-state and elapsed/total time. Unknown duration is labelled honestly. Progress
+The Mini Player shows title, artist, album, prepared cover, confirmed Touch
+state and elapsed/total time. Hover over the title or artist/album line to see
+the full text. Unknown duration is labelled explicitly. Progress
 comes from the Touch; it is never inferred from file transfer or a local timer.
-Pause changes to Resume only after confirmed paused status. A paused session
-stays open. Use **−10 s** and **+10 s** to jump backward and forward. Drag the
-timeline or use its arrow keys to seek when the Touch and
-the selected MP3 or FLAC support it. The timeline previews the requested time
-and then displays the position confirmed by the Touch. Files without a verified
-seek index keep the progress bar. **Volume −** and **Volume +** send one volume step to the Touch
-through its existing Virtual Touch remote controls. The buttons work while
+The Pause button shows a play triangle after the Touch confirms playback is
+paused. A paused session stays open. Use `<<` and `>>` to jump backward and forward
+by 10 seconds. Drag the timeline or use its arrow keys to seek when the Touch
+and the selected MP3 or FLAC support it. The timeline previews the requested time
+and then displays the position confirmed by the Touch. When seeking is unavailable,
+the window shows a read-only progress bar. **Volume −** and **Volume +** send one
+volume step through the existing Virtual Touch remote controls. The buttons work while
 playing or paused, and the Touch keeps its current volume when a track starts.
 Stop or window close waits for the owned session's terminal
 acknowledgement, then exits; minimization leaves playback running. Failures show
 an inline explanation after releasing file/listener, sleep request and instance
-ownership, so a new invocation can start while the error remains visible.
+ownership, so a new invocation can start while the error remains visible. The
+Stop button becomes an × to dismiss the error.
 
 Add `--console` before `--` for the CLI. P pauses, R resumes, S or Ctrl+C stops,
 `[` and `]` seek 30 seconds backward and forward, and `-` and `+` adjust Touch volume. Console and GUI invocations share the same
@@ -157,10 +159,12 @@ For host-only real-process replacement acceptance, run
 on the laptop's private IPv4 address; it does not contact the physical Touch.
 
 For interactive host-only window acceptance, run `python tools/window-fixture.py`
-after building. Its fake Touch runs on the laptop, with stdin commands documented
-in that script. Use the real window controls; `complete`, `fail` and `offline`
-simulate terminal playback and unavailable control. An optional JSON output
-filename records session/command identities, executable hashes and listener probes.
+after building. Its fake Touch runs on the laptop and accepts commands on stdin.
+Use `seekable` to load a track with long metadata and portrait artwork, and
+`unknown` to check missing metadata, fallback artwork, and unknown duration.
+`complete`, `fail`, and `offline` simulate terminal playback and unavailable control.
+An optional JSON output filename records session and command identities,
+executable hashes, and listener probes.
 
 To validate the registered verbs without contacting the Touch, run
 `powershell.exe -NoProfile -File tools/test-explorer-setup.ps1` in an account
