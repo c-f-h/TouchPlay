@@ -21,6 +21,7 @@ constexpr int jump_back_id = 105, jump_forward_id = 106;
 constexpr uint64_t jump_ms = 10000;
 constexpr DWORD window_style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 constexpr wchar_t unknown_duration[] = L"Duration unknown";
+constexpr wchar_t receiver_suffix[] = L" — Squeezebox Touch";
 
 std::wstring time_text(uint64_t ms) {
     const auto seconds = ms / 1000;
@@ -89,11 +90,11 @@ struct PlayerWindow::Impl {
     bool controllable = false, recovering = false, done = false, wake_pending = false;
     int result = 1;
 
-    HWND window = nullptr, heading = nullptr, metadata = nullptr, device_label = nullptr,
-         state_label = nullptr, dot = nullptr, elapsed = nullptr, total = nullptr, progress = nullptr,
+    HWND window = nullptr, heading = nullptr, metadata = nullptr, state_label = nullptr,
+         elapsed = nullptr, total = nullptr, progress = nullptr,
          timeline = nullptr, pause = nullptr, stop = nullptr, volume_down = nullptr, volume_up = nullptr,
          jump_back = nullptr, jump_forward = nullptr, note = nullptr, artwork = nullptr, tooltip = nullptr,
-         device_icon = nullptr, volume_icon = nullptr;
+         volume_icon = nullptr;
     HFONT font = nullptr, title_font = nullptr;
     HBITMAP bitmap = nullptr;
     HBRUSH background = nullptr;
@@ -204,10 +205,10 @@ struct PlayerWindow::Impl {
         case WM_CTLCOLORSTATIC: {
             const auto control = reinterpret_cast<HWND>(l);
             const auto dc = reinterpret_cast<HDC>(w);
-            const bool muted = control == self->metadata || control == self->device_label ||
+            const bool muted = control == self->metadata || control == self->state_label ||
                                control == self->elapsed || control == self->total;
             SetBkColor(dc, self->palette.background);
-            SetTextColor(dc, control == self->dot ? self->palette.accent : muted ? self->palette.muted : self->palette.text);
+            SetTextColor(dc, muted ? self->palette.muted : self->palette.text);
             return reinterpret_cast<LRESULT>(self->background);
         }
         case WM_DRAWITEM:
@@ -301,7 +302,7 @@ struct PlayerWindow::Impl {
             SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(face), TRUE);
         };
         auto next = make(12, FW_NORMAL), next_title = make(17, FW_SEMIBOLD);
-        for (auto h : {metadata, device_label, state_label, dot, elapsed, total, note, tooltip}) update(h, next);
+        for (auto h : {metadata, state_label, elapsed, total, note, tooltip}) update(h, next);
         update(heading, next_title);
         for (auto f : {font, title_font}) if (f) DeleteObject(f);
         font = next; title_font = next_title;
@@ -314,13 +315,12 @@ struct PlayerWindow::Impl {
     }
 
     void layout() {
+        constexpr int text_x = padding + cover_size + 11;
+        constexpr int text_width = client_width - padding - text_x;
         place(artwork, padding, padding, cover_size, cover_size);
-        place(heading, 85, 24, 169, 23);
-        place(metadata, 85, 50, 169, 18);
-        place(device_icon, 260, 36, 16, 16);
-        place(device_label, 282, 28, 110, 17);
-        place(dot, 282, 45, 10, 17);
-        place(state_label, 294, 45, 98, 17);
+        place(heading, text_x, padding, text_width, 23);
+        place(metadata, text_x, 38, text_width, 18);
+        place(state_label, text_x, 56, text_width, 18);
         constexpr int transport_width = 44, button_gap = 4, group_gap = 8;
         constexpr int stop_x = padding + transport_width + button_gap;
         constexpr int jump_x = stop_x + transport_width + group_gap;
@@ -485,29 +485,22 @@ struct PlayerWindow::Impl {
             }
             RestoreDC(item.hDC, old);
             DeleteObject(region);
-        } else if (item.hwndItem == device_icon || item.hwndItem == volume_icon) {
-            draw_icon(item.hDC, item.hwndItem == device_icon);
+        } else if (item.hwndItem == volume_icon) {
+            draw_speaker(item.hDC);
         }
     }
 
-    void draw_icon(HDC dc, bool device) const {
+    void draw_speaker(HDC dc) const {
         using namespace Gdiplus;
         Graphics graphics(dc);
         graphics.SetSmoothingMode(SmoothingModeAntiAlias);
         const auto factor = static_cast<REAL>(dpi) / USER_DEFAULT_SCREEN_DPI;
         graphics.ScaleTransform(factor, factor);
         Pen pen(color(palette.muted), 1.25f);
-        if (device) {
-            Point screen[]{{1, 6}, {1, 2}, {14, 2}, {14, 13}, {8, 13}};
-            graphics.DrawLines(&pen, screen, ARRAYSIZE(screen));
-            graphics.DrawArc(&pen, -5, 7, 12, 12, 270, 90);
-            graphics.DrawArc(&pen, -2, 10, 6, 6, 270, 90);
-        } else {
-            Point speaker[]{{1, 6}, {4, 6}, {8, 2}, {8, 14}, {4, 10}, {1, 10}};
-            graphics.DrawPolygon(&pen, speaker, ARRAYSIZE(speaker));
-            graphics.DrawArc(&pen, 6, 5, 6, 6, -55, 110);
-            graphics.DrawArc(&pen, 5, 2, 12, 12, -55, 110);
-        }
+        Point speaker[]{{1, 6}, {4, 6}, {8, 2}, {8, 14}, {4, 10}, {1, 10}};
+        graphics.DrawPolygon(&pen, speaker, ARRAYSIZE(speaker));
+        graphics.DrawArc(&pen, 6, 5, 6, 6, -55, 110);
+        graphics.DrawArc(&pen, 5, 2, 12, 12, -55, 110);
     }
 
     void draw_button(const DRAWITEMSTRUCT& item) const {
@@ -629,7 +622,9 @@ struct PlayerWindow::Impl {
         set_text(metadata, artist.empty() ? album : album.empty() ? artist : artist + L" · " + album);
         if (preview && !dragging && can_seek() && std::chrono::steady_clock::now() >= submit_after)
             submit_seek(*preview);
-        set_text(state_label, !done && (closing || recovering) ? L"Stopping…" : !done && seeking ? L"Seeking…" : state);
+        const auto* playback_state = !done && (closing || recovering) ? L"Stopping…"
+                                   : !done && seeking ? L"Seeking…" : state.c_str();
+        set_text(state_label, std::wstring(playback_state) + receiver_suffix);
         const auto next_elapsed = time_text(preview.value_or(position));
         const auto next_total = duration ? time_text(duration) : unknown_duration;
         if (next_elapsed != shown_elapsed || next_total != shown_total) {
@@ -735,10 +730,8 @@ PlayerWindow::PlayerWindow(const std::string& device) : impl_(std::make_unique<I
     p.artwork = p.child(L"STATIC", L"Cover art", WS_VISIBLE | SS_OWNERDRAW);
     p.heading = p.child(L"STATIC", p.title.c_str(), label | SS_NOTIFY);
     p.metadata = p.child(L"STATIC", L"", label | SS_NOTIFY);
-    p.device_icon = p.child(L"STATIC", L"", WS_VISIBLE | SS_OWNERDRAW);
-    p.device_label = p.child(L"STATIC", L"Squeezebox Touch", label);
-    p.dot = p.child(L"STATIC", L"●", label);
-    p.state_label = p.child(L"STATIC", p.state.c_str(), label);
+    const auto initial_state = p.state + receiver_suffix;
+    p.state_label = p.child(L"STATIC", initial_state.c_str(), label);
     p.elapsed = p.child(L"STATIC", p.shown_elapsed.c_str(), label);
     p.total = p.child(L"STATIC", p.shown_total.c_str(), label | SS_RIGHT);
     p.progress = p.child(L"STATIC", L"Playback progress", WS_VISIBLE | SS_OWNERDRAW);
